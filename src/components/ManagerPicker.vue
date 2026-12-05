@@ -81,7 +81,7 @@ async function save() {
             class="field"
             required
             maxlength="100"
-            placeholder="Broadway Management"
+            placeholder="Acme Property Management"
           />
         </label>
         <label class="label">
@@ -90,7 +90,7 @@ async function save() {
             v-model="address"
             class="field"
             maxlength="200"
-            placeholder="1259 Broadway, Somerville, MA 02144"
+            placeholder="100 Main St, Somerville, MA 02145"
           />
         </label>
       </template>

@@ -50,7 +50,7 @@ async function find() {
   let found: Place[] = [];
   await searchAddresses(q, 1, (f) => (found = f)).catch(() => {});
   if (found[0]) pick(found[0]);
-  else error.value = "No building found. Start with the house number, e.g. 8 Willow Ave.";
+  else error.value = "No building found. Start with the house number, e.g. 123 Main St.";
 }
 </script>
 
@@ -67,7 +67,7 @@ async function find() {
         :aria-expanded="suggestions.length > 0"
         :aria-activedescendant="active >= 0 ? `address-option-${active}` : undefined"
         autocomplete="off"
-        placeholder="8 Willow Ave, Somerville"
+        placeholder="123 Main St, Somerville"
         @input="suggest"
         @blur="closeSuggestions"
         @keydown.down.prevent="move(1)"
