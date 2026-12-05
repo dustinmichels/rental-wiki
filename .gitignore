@@ -1,0 +1,22 @@
+node_modules
+.DS_Store
+*.db
+dist
+*.local
+*.log
+*.tsbuildinfo
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+
+# Vite
+*.timestamp-*-*.mjs
+
+# wrangler local state and local-only secrets
+.wrangler/
+.dev.vars
+
+# MassGIS parcel downloads (see README "Address data")
+data/

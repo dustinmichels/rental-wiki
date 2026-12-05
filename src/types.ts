@@ -1,0 +1,26 @@
+export type LatLng = { lat: number; lng: number };
+
+// A parcel from the assessor data in public/addresses/ (one per address label).
+export type Place = {
+  label: string;
+  id: string; // MassGIS LOC_ID
+  pos: LatLng;
+  style: string | null; // building style, e.g. "3 fam Conv"
+  units: string[] | null; // unit numbers the assessor lists (condos only)
+  count: number | null; // number of units, when the assessor knows
+};
+
+export type Rent = { month: string; amount: number }; // month: "YYYY-MM", amount in dollars
+export type Unit = { id: number; name: string; rents: Rent[] };
+export type Manager = { id: number; name: string; address: string };
+
+// GET /api/parcels/:id
+export type ParcelDetail = {
+  id: string;
+  manager: Manager | null;
+  individual: boolean;
+  units: Unit[];
+};
+
+// GET /api/parcels: buildings with at least one unit.
+export type ParcelSummary = LatLng & { id: string; label: string; units: number };

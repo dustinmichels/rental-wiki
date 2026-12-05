@@ -1,0 +1,80 @@
+# rental-wiki
+
+A wiki for rents. Find your building on the map (Somerville, Cambridge, Medford), add your unit,
+and log what you pay month by month in a small spreadsheet. Anyone can add or correct data; there
+are no accounts.
+
+- **Buildings** are MassGIS assessor parcels. The assessor only splits a building into units for
+  condos (one record per unit, sometimes with the unit number). Rentals like a three-family are one
+  record, so renters add their own units ("2", "3R"). Known condo unit numbers are offered as
+  one-click suggestions.
+- **Rents** are one amount per unit per month (`2025-09: $3,000`, `2026-09: $3,010`). The table
+  shows the change from the previous row.
+- **Managed by**: pick an existing management company, add a new one (name and office address),
+  or tick "individual landlord". Individual landlords get no profile and no personal details.
+  Each company has a profile page listing its buildings.
+
+## Stack
+
+Vue frontend (`src/`) + Hono API (`worker/`) in one Vite project, deployed as a single Cloudflare
+Worker via `@cloudflare/vite-plugin`:
+
+- **Static site**: Vite's client build, served as Worker static assets (SPA fallback).
+- **API**: `/api/*`, handled by the Worker in `worker/index.ts`. No login.
+- **Database**: Cloudflare D1 (`rental-wiki`), accessed with Drizzle. Migrations live in `drizzle/`.
+- **Map**: MapLibre GL with OpenFreeMap vector tiles. Each parcel is a dot from zoom 15.
+  Address search uses the local assessor data only (see [Address data](#address-data)).
+
+Config lives in `wrangler.jsonc`. Everything fits Cloudflare's free plans.
+
+## Local development
+
+```sh
+bun install
+bun run db:migrate:local   # once, and after each new migration
+bun run dev                # one Vite server: Vue app + Worker (workerd, local D1)
+bun test                   # address search tests
+```
+
+## Deploying
+
+```sh
+bunx wrangler d1 create rental-wiki   # once; paste the database_id into wrangler.jsonc
+bun run types
+bun run db:migrate:remote
+bun run deploy
+```
+
+Anyone with the URL can write. There is no rate limiting and no edit history yet; if vandalism
+shows up, add a Workers Rate Limiting binding and a revisions table.
+
+## Changing the schema
+
+```sh
+# edit worker/db/schema.ts
+bun run db:generate        # writes a new SQL file to drizzle/
+bun run db:migrate:local
+bun run db:migrate:remote  # before or together with the deploy that needs it
+```
+
+After editing `wrangler.jsonc`, run `bun run types` to regenerate `worker-configuration.d.ts`.
+
+## Address data
+
+`public/addresses/` (committed) lists every assessed address in Cambridge, Medford and Somerville:
+its label, parcel id (`LOC_ID`, also the building's id in the database), a point inside the parcel,
+the building style, and the assessor's unit count and unit numbers when known. One JSON file per
+town plus `index.json`. Search loads a town's file on first use; zooming the map to 15 loads all.
+
+It is built from MassGIS Level 3 property tax parcels, which are not committed (`data/` is
+gitignored):
+
+- About the dataset: <https://www.mass.gov/info-details/massgis-data-property-tax-parcels>
+- Download by town: <https://massgis.maps.arcgis.com/apps/instant/basic/index.html?appid=bbec3e3efc7d44f08eca4120bccf8bb7>
+
+To rebuild, download each town's **shapefile** zip (e.g. `L3_SHP_M274_SOMERVILLE.zip`) into
+`data/`, then run `bun run addresses` (needs `duckdb` on your PATH). Only the `…Assess_….dbf`
+table inside each zip is used. After downloading a newer year (the file names contain it, e.g.
+`CY25_FY25`), update its `st_read` path in `scripts/addresses.sql`. To add a town, add both a
+`st_read` block and a `COPY` line for its file there, and widen `inArea` in `worker/index.ts` if
+it lies outside the current box.
