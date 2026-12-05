@@ -65,3 +65,80 @@ COPY (SELECT * EXCLUDE town FROM out WHERE town = 'medford')
 TO 'public/addresses/medford.json' (FORMAT json, ARRAY true);
 COPY (SELECT * EXCLUDE town FROM out WHERE town = 'somerville')
 TO 'public/addresses/somerville.json' (FORMAT json, ARRAY true);
+
+-- Parcel outlines for the map, one file per town (<town>-parcels.json): a JSON array of GeoJSON
+-- features with only an `id` (LOC_ID). Only parcels with an address, so every outline opens a
+-- building. Simplified to 0.3 m and rounded to ~0.1 m: about 500 KB gzipped per town.
+CREATE TEMP TABLE shapes AS
+SELECT 'cambridge' AS town, LOC_ID, geom
+FROM st_read('/vsizip/data/L3_SHP_M049_CAMBRIDGE.zip/L3_SHP_M049_Cambridge/M049TaxPar_CY26_FY27.shp')
+UNION ALL
+SELECT 'medford', LOC_ID, geom
+FROM st_read('/vsizip/data/L3_SHP_M176_MEDFORD.zip/L3_SHP_M176_Medford/M176TaxPar_CY26_FY26.shp')
+UNION ALL
+SELECT 'somerville', LOC_ID, geom
+FROM st_read('/vsizip/data/L3_SHP_M274_SOMERVILLE.zip/L3_SHP_M274_Somerville/M274TaxPar_CY25_FY25.shp');
+
+CREATE TEMP VIEW outlines AS
+SELECT town, 'Feature' AS type, {id: LOC_ID} AS properties,
+  ST_AsGeoJSON(ST_ReducePrecision(ST_Transform(ST_SimplifyPreserveTopology(geom, 0.3),
+    'EPSG:26986', 'EPSG:4326', always_xy := true), 0.000001))::JSON AS geometry
+FROM shapes
+WHERE LOC_ID IN (SELECT LOC_ID FROM addresses)
+ORDER BY LOC_ID;
+
+COPY (SELECT * EXCLUDE town FROM outlines WHERE town = 'cambridge')
+TO 'public/addresses/cambridge-parcels.json' (FORMAT json, ARRAY true);
+COPY (SELECT * EXCLUDE town FROM outlines WHERE town = 'medford')
+TO 'public/addresses/medford-parcels.json' (FORMAT json, ARRAY true);
+COPY (SELECT * EXCLUDE town FROM outlines WHERE town = 'somerville')
+TO 'public/addresses/somerville-parcels.json' (FORMAT json, ARRAY true);
+
+-- Census 2020 tracts and block groups touching the three towns, for the zoomed-out map, where
+-- they show the median rent of the buildings inside them (computed in the browser, src/areas.ts).
+-- From MassGIS (data/CENSUS2020_BLK_BG_TRCT.zip, see README). Block groups and tracts have no town
+-- column, so pick the ones holding a block in one of the towns. A block group's id starts with its
+-- tract's id. Each file is a JSON array of GeoJSON features with `id` (GEOID20), `name`, and the
+-- bounding box (`w`, `s`, `e`, `n`) the map zooms to on click.
+CREATE TEMP TABLE census_blocks AS
+SELECT DISTINCT BLKGRP20, TRACT20
+FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020BLOCKS_POLY.dbf')
+WHERE TOWN IN ('CAMBRIDGE', 'MEDFORD', 'SOMERVILLE');
+
+CREATE TEMP TABLE tracts AS
+SELECT GEOID20 AS id, 'Tract ' || NAME20 AS name, geom
+FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020TRACTS_POLY.shp')
+WHERE GEOID20 IN (SELECT TRACT20 FROM census_blocks);
+
+CREATE TEMP TABLE blockgroups AS
+SELECT b.GEOID20 AS id, 'Block Group ' || b.BLKGRPCE20 || ', ' || t.name AS name, b.geom
+FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020BLOCKGROUPS_POLY.shp') b
+JOIN tracts t ON t.id = b.TRACT20
+WHERE b.GEOID20 IN (SELECT BLKGRP20 FROM census_blocks);
+
+-- Simplified to 2 m and rounded to ~1 m.
+CREATE TEMP MACRO area_features(tbl) AS TABLE
+SELECT 'Feature' AS type,
+  {id: id, name: name, w: round(ST_XMin(g), 5), s: round(ST_YMin(g), 5),
+   e: round(ST_XMax(g), 5), n: round(ST_YMax(g), 5)} AS properties,
+  ST_AsGeoJSON(g)::JSON AS geometry
+FROM (
+  SELECT id, name, ST_ReducePrecision(ST_Transform(ST_SimplifyPreserveTopology(geom, 2),
+    'EPSG:26986', 'EPSG:4326', always_xy := true), 0.00001) AS g
+  FROM query_table(tbl)
+)
+ORDER BY id;
+
+COPY (FROM area_features('tracts')) TO 'public/addresses/tracts.json' (FORMAT json, ARRAY true);
+COPY (FROM area_features('blockgroups'))
+TO 'public/addresses/blockgroups.json' (FORMAT json, ARRAY true);
+
+-- Outline of the three towns together (area.json, one GeoJSON Feature), drawn as a border
+-- around the working area. The union of their census blocks, simplified to 5 m.
+COPY (
+SELECT 'Feature' AS type, {name: 'area'} AS properties,
+  ST_AsGeoJSON(ST_ReducePrecision(ST_Transform(ST_SimplifyPreserveTopology(ST_Union_Agg(geom), 5),
+    'EPSG:26986', 'EPSG:4326', always_xy := true), 0.00001))::JSON AS geometry
+FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020BLOCKS_POLY.shp')
+WHERE TOWN IN ('CAMBRIDGE', 'MEDFORD', 'SOMERVILLE')
+) TO 'public/addresses/area.json' (FORMAT json);

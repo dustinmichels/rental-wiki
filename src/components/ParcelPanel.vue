@@ -13,6 +13,8 @@ const detail = ref<ParcelDetail | null>(null);
 const loadError = ref("");
 const editingManager = ref(false);
 const unitName = ref("");
+const bedrooms = ref<number | "">("");
+const bathrooms = ref<number | "">("");
 const unitError = ref("");
 const busy = ref(false);
 
@@ -47,14 +49,21 @@ function update(d: ParcelDetail) {
   emit("changed");
 }
 
-async function addUnit(name = unitName.value) {
+async function addUnit() {
   unitError.value = "";
   busy.value = true;
   try {
     update(
-      await api<ParcelDetail>(`parcels/${props.place.id}/units`, "POST", { ...where.value, name }),
+      await api<ParcelDetail>(`parcels/${props.place.id}/units`, "POST", {
+        ...where.value,
+        name: unitName.value,
+        bedrooms: bedrooms.value,
+        bathrooms: bathrooms.value,
+      }),
     );
     unitName.value = "";
+    bedrooms.value = "";
+    bathrooms.value = "";
   } catch (e) {
     unitError.value = errorText(e);
   } finally {
@@ -137,7 +146,13 @@ async function removeUnit(id: number, name: string) {
           class="rounded-2xl bg-white p-3 ring-1 ring-stone-200"
         >
           <div class="mb-2 flex items-center justify-between">
-            <h4 class="font-semibold text-stone-900">Unit {{ unit.name }}</h4>
+            <h4 class="font-semibold text-stone-900">
+              Unit {{ unit.name }}
+              <span v-if="unit.bedrooms !== null" class="ml-1 text-sm font-normal text-stone-500">
+                {{ unit.bedrooms ? `${unit.bedrooms} bed` : "Studio" }} ·
+                {{ unit.bathrooms }} bath
+              </span>
+            </h4>
             <button
               v-if="!unit.rents.length"
               type="button"
@@ -156,9 +171,10 @@ async function removeUnit(id: number, name: string) {
           class="flex flex-col gap-2 rounded-2xl border-2 border-dashed border-stone-200 p-3"
           @submit.prevent="addUnit()"
         >
-          <label class="label">
-            Add a unit
-            <div class="flex gap-2">
+          <span class="label">Add a unit</span>
+          <div class="flex gap-2">
+            <label class="label grow">
+              Unit
               <input
                 v-model="unitName"
                 class="field"
@@ -166,9 +182,34 @@ async function removeUnit(id: number, name: string) {
                 maxlength="30"
                 placeholder="2, 3R, Basement…"
               />
-              <button type="submit" class="btn" :disabled="busy">Add</button>
-            </div>
-          </label>
+            </label>
+            <label class="label w-20">
+              Beds
+              <input
+                v-model="bedrooms"
+                class="field"
+                type="number"
+                required
+                min="0"
+                max="20"
+                step="1"
+                title="0 for a studio"
+              />
+            </label>
+            <label class="label w-20">
+              Baths
+              <input
+                v-model="bathrooms"
+                class="field"
+                type="number"
+                required
+                min="0"
+                max="20"
+                step="0.5"
+              />
+            </label>
+          </div>
+          <button type="submit" class="btn self-start" :disabled="busy">Add unit</button>
           <div v-if="suggested.length" class="flex flex-wrap items-center gap-1.5 text-xs">
             <span class="text-stone-500">Assessor's units:</span>
             <button
@@ -177,7 +218,7 @@ async function removeUnit(id: number, name: string) {
               type="button"
               class="rounded-full bg-teal-50 px-2 py-0.5 font-medium text-teal-800 ring-1 ring-teal-200 hover:bg-teal-100"
               :disabled="busy"
-              @click="addUnit(u)"
+              @click="unitName = u"
             >
               {{ u }}
             </button>

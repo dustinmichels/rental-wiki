@@ -1,3 +1,5 @@
+import type { Feature } from "geojson";
+import type { Area } from "./areas";
 import type { Place } from "./types";
 
 type Row = Omit<Place, "pos"> & { lat: number; lng: number };
@@ -107,3 +109,14 @@ export async function allPlaces(): Promise<Place[]> {
   const towns = await load("index.json", (json: Town[]) => json);
   return (await Promise.all(towns.map(({ town }) => load(`${town}.json`, index)))).flat();
 }
+
+// Every parcel outline in every town (GeoJSON features with an `id` property), for the map.
+export async function allOutlines(): Promise<Feature[]> {
+  const towns = await load("index.json", (json: Town[]) => json);
+  const files = towns.map(({ town }) => load(`${town}-parcels.json`, (f: Feature[]) => f));
+  return (await Promise.all(files)).flat();
+}
+
+// Census tracts or block groups around the towns, for the zoomed-out map.
+export const censusAreas = (level: "tracts" | "blockgroups") =>
+  load(`${level}.json`, (f: Area[]) => f);

@@ -37,6 +37,9 @@ export const units = sqliteTable(
       .notNull()
       .references(() => parcels.id),
     name: text().notNull(),
+    // Required for new units; null only for rows added before these columns existed.
+    bedrooms: integer(), // 0 = studio
+    bathrooms: real(), // halves allowed, e.g. 1.5
     createdAt: createdAt(),
   },
   (t) => [unique().on(t.parcelId, t.name)],

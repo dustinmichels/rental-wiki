@@ -60,6 +60,8 @@ async function detail(db: Db, id: string) {
     units: unitRows.map((u) => ({
       id: u.id,
       name: u.name,
+      bedrooms: u.bedrooms,
+      bathrooms: u.bathrooms,
       rents: rentRows
         .filter((r) => r.unitId === u.id)
         .map(({ month, amount }) => ({ month, amount })),
@@ -67,9 +69,11 @@ async function detail(db: Db, id: string) {
   };
 }
 
-// Parcels with at least one unit, for the map and the "recently added" list.
+// Parcels with at least one unit, for the map and the "recently added" list. `rents` holds each
+// unit's latest rent; the map takes medians over them per census area (src/areas.ts).
 app.get("/parcels", async (c) => {
-  const rows = await getDb(c.env.DB)
+  const db = getDb(c.env.DB);
+  const rows = await db
     .select({
       id: parcels.id,
       label: parcels.label,
@@ -81,7 +85,17 @@ app.get("/parcels", async (c) => {
     .innerJoin(units, eq(units.parcelId, parcels.id))
     .groupBy(parcels.id)
     .orderBy(desc(sql`max(${units.createdAt})`));
-  return c.json(rows);
+  const latest = await db
+    .select({ parcelId: units.parcelId, amount: rents.amount })
+    .from(rents)
+    .innerJoin(units, eq(units.id, rents.unitId))
+    .where(
+      sql`${rents.month} = (SELECT max(r2.month) FROM rents r2 WHERE r2.unitId = ${rents.unitId})`,
+    );
+  const byParcel = Map.groupBy(latest, (r) => r.parcelId);
+  return c.json(
+    rows.map((p) => ({ ...p, rents: byParcel.get(p.id)?.map((r) => r.amount) ?? [] })),
+  );
 });
 
 app.get("/parcels/:id", async (c) => c.json(await detail(getDb(c.env.DB), c.req.param("id"))));
@@ -112,11 +126,17 @@ app.post("/parcels/:id/units", async (c) => {
   const b = await body(c);
   const name = unitName(b.name);
   if (!name) return bad("Unit name is required (max 30 characters)");
+  const { bedrooms, bathrooms } = b;
+  if (!Number.isInteger(bedrooms) || (bedrooms as number) < 0 || (bedrooms as number) > 20)
+    return bad("Bedrooms must be a whole number from 0 (studio) to 20");
+  const baths = bathrooms as number;
+  if (typeof baths !== "number" || !Number.isInteger(baths * 2) || baths < 0 || baths > 20)
+    return bad("Bathrooms must be a number from 0 to 20, in halves (e.g. 1.5)");
   const err = await ensureParcel(db, id, b);
   if (err) return bad(err);
   const [row] = await db
     .insert(units)
-    .values({ parcelId: id, name })
+    .values({ parcelId: id, name, bedrooms: bedrooms as number, bathrooms: baths })
     .onConflictDoNothing()
     .returning();
   if (!row) return bad(`Unit ${name} already exists`);

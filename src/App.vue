@@ -15,6 +15,7 @@ const managers = ref<(Manager & { buildings: number })[]>([]);
 // At most one of these is set: the sidebar shows that building or company, else the home list.
 const place = ref<Place | null>(null);
 const managerId = ref<number | null>(null);
+const about = ref(false);
 const mapView = ref<InstanceType<typeof MapView>>();
 
 const pin = computed(() => place.value?.pos ?? null);
@@ -24,6 +25,7 @@ const loadManagers = async () => (managers.value = await api<typeof managers.val
 
 function openPlace(p: Place) {
   managerId.value = null;
+  about.value = false;
   place.value = p;
   mapView.value?.show(p.pos);
 }
@@ -35,38 +37,65 @@ async function openParcel(id: string) {
 
 function openManager(id: number) {
   place.value = null;
+  about.value = false;
   managerId.value = id;
 }
 
 function home() {
   place.value = null;
   managerId.value = null;
+  about.value = false;
 }
 
-// The open building or company lives in the URL (?parcel=… or ?manager=…) so it can be shared
-// and back/forward work.
+function openAbout() {
+  place.value = null;
+  managerId.value = null;
+  about.value = true;
+}
+
+// The open building, company, or about page lives in the URL (?parcel=…, ?manager=…, ?about)
+// so it can be shared and back/forward work.
 const urlState = () => {
   const q = new URLSearchParams(location.search);
-  return { parcel: q.get("parcel"), manager: Number(q.get("manager")) || null };
+  return {
+    parcel: q.get("parcel"),
+    manager: Number(q.get("manager")) || null,
+    about: q.has("about"),
+  };
 };
 
 function openFromUrl() {
-  const { parcel, manager } = urlState();
+  const { parcel, manager, about } = urlState();
   if (parcel) openParcel(parcel);
   else if (manager) openManager(manager);
+  else if (about) openAbout();
   else home();
 }
 
-watch([() => place.value?.id ?? null, managerId], ([parcel, manager]) => {
+watch([() => place.value?.id ?? null, managerId, about], ([parcel, manager, about]) => {
   const now = urlState();
-  if (parcel === now.parcel && manager === now.manager) return;
+  if (parcel === now.parcel && manager === now.manager && about === now.about) return;
   const url = new URL(location.href);
-  url.search = parcel ? `?parcel=${parcel}` : manager ? `?manager=${manager}` : "";
+  url.search = parcel
+    ? `?parcel=${parcel}`
+    : manager
+      ? `?manager=${manager}`
+      : about
+        ? "?about"
+        : "";
   history.pushState(null, "", url);
 });
 
+// Esc clears the selection, unless the key belongs to a form field (e.g. closing search suggestions).
+function onKey(e: KeyboardEvent) {
+  if (e.key !== "Escape" || e.defaultPrevented) return;
+  if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
+  home();
+}
+
 onMounted(() => {
   addEventListener("popstate", openFromUrl);
+  addEventListener("keydown", onKey);
   openFromUrl();
   loadParcels();
   loadManagers();
@@ -76,9 +105,9 @@ onMounted(() => {
 <template>
   <div class="flex h-dvh flex-col bg-stone-100 text-stone-800 antialiased">
     <header
-      class="z-10 flex items-center gap-3 border-b border-stone-200 bg-white/90 px-4 py-3 backdrop-blur sm:px-6"
+      class="z-10 flex items-center gap-3 border-b border-stone-200 bg-white/90 px-4 py-3 backdrop-blur sm:px-6 md:grid md:grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)]"
     >
-      <h1>
+      <h1 class="justify-self-start">
         <button
           type="button"
           class="group flex items-center gap-2 rounded-lg text-xl font-black tracking-tight text-stone-900 transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-teal-700 motion-safe:active:scale-90"
@@ -92,19 +121,28 @@ onMounted(() => {
             alt=""
             class="size-8 rounded-lg shadow-sm transition-transform duration-200 motion-safe:group-hover:scale-110"
           />
-          rental<span class="-ml-2 text-teal-700">·wiki</span>
+          Renter <span class="-ml-1 text-teal-700">Wiki</span>
         </button>
       </h1>
-      <p class="hidden text-sm text-stone-500 md:block">
-        What renters actually pay in Somerville · Cambridge · Medford
+      <p class="hidden text-center text-sm leading-tight text-balance md:block">
+        <span class="text-stone-500">
+          Tenant-managed database of rental history in Somerville · Cambridge · Medford
+        </span>
       </p>
+      <button
+        type="button"
+        class="ml-auto justify-self-end rounded-full px-4 py-2 text-sm font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800"
+        @click="openAbout"
+      >
+        About
+      </button>
     </header>
     <main class="flex min-h-0 flex-1 flex-col md:flex-row">
       <aside
         class="order-2 min-h-0 flex-1 overflow-y-auto border-t border-stone-200 bg-white p-5 md:order-1 md:w-md md:flex-none md:border-t-0 md:border-r"
       >
         <button
-          v-if="place || managerId"
+          v-if="place || managerId || about"
           class="-ml-3 mb-3 rounded-full px-4 py-2 text-base font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800"
           @click="home"
         >
@@ -122,6 +160,38 @@ onMounted(() => {
           @open-manager="openManager"
         />
         <ManagerPanel v-else-if="managerId" :id="managerId" @open-parcel="openParcel" />
+        <section v-else-if="about" class="flex flex-col gap-3">
+          <h2 class="text-2xl font-bold tracking-tight text-stone-900">
+            About Renter Wiki
+          </h2>
+          <p class="text-stone-600">
+            Landlords are free to hike rents as they please, especially when new tenants move in who
+            don't know what the previous renters paid.
+          </p>
+          <p class="text-stone-600">
+            This community-run wiki of rental history shifts the balance of power. Knowing what
+            others pay in your neighborhood, and how that has changed over time, lets you push back
+            against unfair rent hikes.
+          </p>
+          <p class="text-sm text-stone-500">
+            By: Dustin Michels ·
+            <a
+              href="https://dustinmichels.com/"
+              target="_blank"
+              rel="noopener"
+              class="text-teal-700 underline hover:text-teal-900"
+              >Website</a
+            >
+            ·
+            <a
+              href="https://github.com/dustinmichels"
+              target="_blank"
+              rel="noopener"
+              class="text-teal-700 underline hover:text-teal-900"
+              >GitHub</a
+            >
+          </p>
+        </section>
         <div v-else class="flex flex-col gap-6">
           <section class="flex flex-col gap-2">
             <h2 class="text-2xl font-bold tracking-tight text-stone-900">Find your building</h2>
@@ -132,7 +202,8 @@ onMounted(() => {
           </section>
           <section>
             <h2 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
-              {{ parcels.length }} {{ parcels.length === 1 ? "building" : "buildings" }} with rents
+              {{ parcels.length }}
+              {{ parcels.length === 1 ? "building" : "buildings" }} with rents
             </h2>
             <ul class="flex flex-col gap-1">
               <li v-for="p in parcels" :key="p.id">
@@ -162,7 +233,8 @@ onMounted(() => {
                 >
                   <span class="truncate font-medium">{{ m.name }}</span>
                   <span class="shrink-0 text-sm text-stone-500">
-                    {{ m.buildings }} {{ m.buildings === 1 ? "building" : "buildings" }}
+                    {{ m.buildings }}
+                    {{ m.buildings === 1 ? "building" : "buildings" }}
                   </span>
                 </button>
               </li>

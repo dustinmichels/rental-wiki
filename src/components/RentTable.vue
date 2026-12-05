@@ -9,7 +9,7 @@ const props = defineProps<{ unit: Unit }>();
 const emit = defineEmits<{ update: [detail: ParcelDetail] }>();
 
 const newMonth = ref("");
-const newAmount = ref<number | "">("");
+const newAmount = ref("");
 const error = ref("");
 const busy = ref(false);
 // Bumped after a failed edit so the inputs re-render with the saved values.
@@ -48,9 +48,11 @@ async function run(steps: () => Promise<ParcelDetail>) {
 const put = (month: string, amount: number) =>
   api<ParcelDetail>(`units/${props.unit.id}/rents/${month}`, "PUT", { amount });
 const del = (month: string) => api<ParcelDetail>(`units/${props.unit.id}/rents/${month}`, "DELETE");
+// Accept pasted amounts like "$2,875.00".
+const parseAmount = (value: string) => Number(value.replace(/[$,\s]/g, ""));
 
 function setAmount(month: string, value: string) {
-  run(() => put(month, Number(value)));
+  run(() => put(month, parseAmount(value)));
 }
 
 function setMonth(old: string, month: string) {
@@ -68,11 +70,11 @@ function remove(month: string) {
 }
 
 async function add() {
-  if (!newMonth.value || newAmount.value === "")
+  if (!newMonth.value || !newAmount.value.trim())
     return void (error.value = "Enter both a month and a rent.");
   if (props.unit.rents.some((r) => r.month === newMonth.value))
     return void (error.value = `There is already a rent for ${newMonth.value}; edit it above.`);
-  if (await run(() => put(newMonth.value, Number(newAmount.value)))) {
+  if (await run(() => put(newMonth.value, parseAmount(newAmount.value)))) {
     newMonth.value = "";
     newAmount.value = "";
   }
@@ -104,9 +106,8 @@ async function add() {
           </td>
           <td class="p-0">
             <input
-              type="number"
-              min="1"
-              step="1"
+              type="text"
+              inputmode="decimal"
               class="cell"
               :value="r.amount"
               :aria-label="`Rent for ${r.month}`"
@@ -144,9 +145,8 @@ async function add() {
           <td class="p-0">
             <input
               v-model="newAmount"
-              type="number"
-              min="1"
-              step="1"
+              type="text"
+              inputmode="decimal"
               class="cell"
               placeholder="$"
               aria-label="New rent"

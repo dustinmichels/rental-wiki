@@ -22,7 +22,10 @@ Worker via `@cloudflare/vite-plugin`:
 - **Static site**: Vite's client build, served as Worker static assets (SPA fallback).
 - **API**: `/api/*`, handled by the Worker in `worker/index.ts`. No login.
 - **Database**: Cloudflare D1 (`rental-wiki`), accessed with Drizzle. Migrations live in `drizzle/`.
-- **Map**: MapLibre GL with OpenFreeMap vector tiles. Each parcel is a dot from zoom 15.
+- **Map**: MapLibre GL with OpenFreeMap vector tiles. Zoomed out, 2020 Census tracts (below
+  zoom 13) and block groups (13 to 15) are shaded by the median of their units' latest rents,
+  recomputed in the browser whenever rents change. Parcel outlines show from zoom 15;
+  buildings with data get a light fill.
   Address search uses the local assessor data only (see [Address data](#address-data)).
 
 Config lives in `wrangler.jsonc`. Everything fits Cloudflare's free plans.
@@ -64,17 +67,24 @@ After editing `wrangler.jsonc`, run `bun run types` to regenerate `worker-config
 `public/addresses/` (committed) lists every assessed address in Cambridge, Medford and Somerville:
 its label, parcel id (`LOC_ID`, also the building's id in the database), a point inside the parcel,
 the building style, and the assessor's unit count and unit numbers when known. One JSON file per
-town plus `index.json`. Search loads a town's file on first use; zooming the map to 15 loads all.
+town, a `<town>-parcels.json` of parcel outlines (GeoJSON features), and `index.json`. Search
+loads a town's address file on first use; zooming the map to 15 loads all of them.
+`tracts.json` and `blockgroups.json` hold the 2020 Census tracts and block groups that touch the
+three towns (GeoJSON features with `id` = `GEOID20`, `name`, and a bounding box).
 
-It is built from MassGIS Level 3 property tax parcels, which are not committed (`data/` is
-gitignored):
+It is built from MassGIS data, which is not committed (`data/` is gitignored):
 
 - About the dataset: <https://www.mass.gov/info-details/massgis-data-property-tax-parcels>
 - Download by town: <https://massgis.maps.arcgis.com/apps/instant/basic/index.html?appid=bbec3e3efc7d44f08eca4120bccf8bb7>
+- Census tracts and block groups: MassGIS's statewide 2020 Census boundaries
+  (<https://www.mass.gov/info-details/massgis-data-2020-us-census>), downloaded as
+  [`CENSUS2020_BLK_BG_TRCT.zip`](https://s3.us-east-1.amazonaws.com/download.massgis.digital.mass.gov/shapefiles/census2020/CENSUS2020_BLK_BG_TRCT.zip).
+  The blocks' `TOWN` column picks the tracts and block groups in the three towns.
 
-To rebuild, download each town's **shapefile** zip (e.g. `L3_SHP_M274_SOMERVILLE.zip`) into
-`data/`, then run `bun run addresses` (needs `duckdb` on your PATH). Only the `…Assess_….dbf`
-table inside each zip is used. After downloading a newer year (the file names contain it, e.g.
-`CY25_FY25`), update its `st_read` path in `scripts/addresses.sql`. To add a town, add both a
-`st_read` block and a `COPY` line for its file there, and widen `inArea` in `worker/index.ts` if
-it lies outside the current box.
+To rebuild, download each town's **shapefile** zip (e.g. `L3_SHP_M274_SOMERVILLE.zip`) and the
+census zip into `data/`, then run `bun run addresses` (needs `duckdb` on your PATH). Only the
+`…Assess_….dbf` table and the `…TaxPar_….shp` outlines inside each town zip are used. After
+downloading a newer year (the file names contain it, e.g. `CY25_FY25`), update its `st_read` paths
+in `scripts/addresses.sql`. To add a town, add `st_read` blocks and `COPY` lines for its files
+there, add it to the census `TOWN IN (…)` list, and widen `inArea` in `worker/index.ts` if it lies
+outside the current box.

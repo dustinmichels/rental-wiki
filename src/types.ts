@@ -11,7 +11,14 @@ export type Place = {
 };
 
 export type Rent = { month: string; amount: number }; // month: "YYYY-MM", amount in dollars
-export type Unit = { id: number; name: string; rents: Rent[] };
+// bedrooms/bathrooms are null only for units added before they were asked for.
+export type Unit = {
+  id: number;
+  name: string;
+  bedrooms: number | null; // 0 = studio
+  bathrooms: number | null;
+  rents: Rent[];
+};
 export type Manager = { id: number; name: string; address: string };
 
 // GET /api/parcels/:id
@@ -22,5 +29,5 @@ export type ParcelDetail = {
   units: Unit[];
 };
 
-// GET /api/parcels: buildings with at least one unit.
-export type ParcelSummary = LatLng & { id: string; label: string; units: number };
+// GET /api/parcels: buildings with at least one unit; `rents` is each unit's latest rent.
+export type ParcelSummary = LatLng & { id: string; label: string; units: number; rents: number[] };

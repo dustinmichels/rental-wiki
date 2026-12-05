@@ -13,8 +13,7 @@
     {
       "binding": "DB",
       "database_name": "rental-wiki",
-      // Local dev needs no id. Before deploying: `bunx wrangler d1 create rental-wiki` and paste
-      // its database_id here (see README).
+      "database_id": "866f367b-bcc3-467c-a6f0-933ea0488adf",
       "migrations_dir": "drizzle",
     },
   ],
