@@ -2,7 +2,7 @@
 import { Building2, Trash2 } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { api, errorText } from "../api";
-import type { Manager, ParcelDetail, Place } from "../types";
+import type { Manager, ParcelDetail, Place, Unit } from "../types";
 import ManagerPicker from "./ManagerPicker.vue";
 import RentTable from "./RentTable.vue";
 
@@ -28,6 +28,8 @@ const where = computed(() => ({
 const suggested = computed(() =>
   (props.place.units ?? []).filter((u) => !detail.value?.units.some((d) => d.name === u)),
 );
+// Latest rent split per bedroom, studio = 1 person; same rule as GET /api/parcels.
+const perPerson = (u: Unit) => Math.round(u.rents.at(-1)!.amount / Math.max(u.bedrooms!, 1));
 
 watch(
   () => props.place.id,
@@ -149,8 +151,10 @@ async function removeUnit(id: number, name: string) {
             <h4 class="font-semibold text-stone-900">
               Unit {{ unit.name }}
               <span v-if="unit.bedrooms !== null" class="ml-1 text-sm font-normal text-stone-500">
-                {{ unit.bedrooms ? `${unit.bedrooms} bed` : "Studio" }} ·
-                {{ unit.bathrooms }} bath
+                {{ unit.bedrooms ? `${unit.bedrooms} bed` : "Studio" }} · {{ unit.bathrooms }} bath
+                <template v-if="unit.rents.length">
+                  · ${{ perPerson(unit).toLocaleString("en-US") }}/person
+                </template>
               </span>
             </h4>
             <button

@@ -132,11 +132,11 @@ function addOverlay() {
           "rgba(0, 0, 0, 0)", // no rents yet
           1,
           "#ccfbf1",
-          2000,
+          800,
           "#5eead4",
-          3500,
+          1300,
           "#0d9488",
-          5000,
+          2000,
           "#134e4a",
         ],
         "fill-opacity": 0.55,
@@ -158,7 +158,12 @@ function addOverlay() {
       maxzoom,
       filter: ["has", "median"],
       layout: {
-        "text-field": ["concat", "$", ["number-format", ["get", "median"], { locale: "en-US" }]],
+        "text-field": [
+          "concat",
+          "$",
+          ["number-format", ["get", "median"], { locale: "en-US" }],
+          "/person",
+        ],
         "text-font": ["Noto Sans Regular"], // in every OpenFreeMap style's glyphs
         "text-size": 12,
       },
@@ -282,7 +287,7 @@ defineExpose({
       </select>
     </div>
     <div
-      class="absolute top-2.5 left-1/2 flex w-56 -translate-x-1/2 flex-col rounded-md border border-stone-300 bg-white px-3 py-1 shadow-sm"
+      class="absolute top-2.5 right-12 flex w-56 flex-col rounded-md border border-stone-300 bg-white px-3 py-1 shadow-sm"
     >
       <input
         type="range"

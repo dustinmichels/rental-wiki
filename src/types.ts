@@ -29,5 +29,11 @@ export type ParcelDetail = {
   units: Unit[];
 };
 
-// GET /api/parcels: buildings with at least one unit; `rents` is each unit's latest rent.
-export type ParcelSummary = LatLng & { id: string; label: string; units: number; rents: number[] };
+// GET /api/parcels: buildings with at least one unit; `perPerson` is each unit's latest rent
+// divided by its bedrooms (studio = 1), for units with a known bedroom count.
+export type ParcelSummary = LatLng & {
+  id: string;
+  label: string;
+  units: number;
+  perPerson: number[];
+};

@@ -25,13 +25,13 @@ const square: Area = {
     ],
   },
 };
-const parcel = (lng: number, lat: number, rents: number[]) => ({
+const parcel = (lng: number, lat: number, perPerson: number[]) => ({
   id: `${lng},${lat}`,
   label: "",
   lat,
   lng,
-  units: rents.length,
-  rents,
+  units: perPerson.length,
+  perPerson,
 });
 
 test("median of the latest rents of units inside the area, skipping holes and outside", () => {
@@ -45,7 +45,7 @@ test("median of the latest rents of units inside the area, skipping holes and ou
     ],
   );
   expect(f!.properties).toMatchObject({ median: 2750, count: 4 });
-  expect(f!.properties!.label).toBe("Tract 1: median $2,750 (4 units)");
+  expect(f!.properties!.label).toBe("Tract 1: median $2,750/person (4 units)");
 });
 
 test("an area without rents has no median", () => {

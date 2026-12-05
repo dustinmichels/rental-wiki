@@ -69,8 +69,9 @@ async function detail(db: Db, id: string) {
   };
 }
 
-// Parcels with at least one unit, for the map and the "recently added" list. `rents` holds each
-// unit's latest rent; the map takes medians over them per census area (src/areas.ts).
+// Parcels with at least one unit, for the map and the "recently added" list. `perPerson` holds
+// each unit's latest rent split per bedroom (studio = 1 person), skipping units without a bedroom
+// count; the map takes medians over them per census area (src/areas.ts).
 app.get("/parcels", async (c) => {
   const db = getDb(c.env.DB);
   const rows = await db
@@ -86,15 +87,19 @@ app.get("/parcels", async (c) => {
     .groupBy(parcels.id)
     .orderBy(desc(sql`max(${units.createdAt})`));
   const latest = await db
-    .select({ parcelId: units.parcelId, amount: rents.amount })
+    .select({ parcelId: units.parcelId, amount: rents.amount, bedrooms: units.bedrooms })
     .from(rents)
     .innerJoin(units, eq(units.id, rents.unitId))
     .where(
-      sql`${rents.month} = (SELECT max(r2.month) FROM rents r2 WHERE r2.unitId = ${rents.unitId})`,
+      sql`${units.bedrooms} IS NOT NULL AND ${rents.month} = (SELECT max(r2.month) FROM rents r2 WHERE r2.unitId = ${rents.unitId})`,
     );
   const byParcel = Map.groupBy(latest, (r) => r.parcelId);
   return c.json(
-    rows.map((p) => ({ ...p, rents: byParcel.get(p.id)?.map((r) => r.amount) ?? [] })),
+    rows.map((p) => ({
+      ...p,
+      perPerson:
+        byParcel.get(p.id)?.map((r) => Math.round(r.amount / Math.max(r.bedrooms!, 1))) ?? [],
+    })),
   );
 });
 
