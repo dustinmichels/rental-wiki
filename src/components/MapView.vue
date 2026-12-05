@@ -8,7 +8,7 @@ import {
   setWorkerUrl,
 } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
-import { LoaderCircle } from "@lucide/vue";
+import { Layers, LoaderCircle } from "@lucide/vue";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { FeatureCollection } from "geojson";
 import { allOutlines, allPlaces, censusAreas } from "../addresses";
@@ -265,15 +265,22 @@ defineExpose({
   <!-- Inner container: Vue's class patching on the root would wipe MapLibre's own classes. -->
   <div class="relative">
     <div ref="el" class="size-full"></div>
-    <select
-      v-model="basemap"
-      aria-label="Basemap"
-      class="absolute top-2.5 left-2.5 rounded-md border border-stone-300 bg-white px-2 py-1 text-sm shadow-sm"
+    <!-- Square icon button; the invisible native select on top opens the basemap list. -->
+    <div
+      class="absolute bottom-2.5 left-2.5 grid size-8 place-items-center rounded-md border border-stone-300 bg-white text-stone-700 shadow-sm focus-within:ring-2 focus-within:ring-teal-700 hover:bg-stone-50"
+      title="Basemap"
     >
-      <option v-for="b in BASEMAPS" :key="b" :value="b">
-        {{ b[0]!.toUpperCase() + b.slice(1) }}
-      </option>
-    </select>
+      <Layers class="size-4" aria-hidden="true" />
+      <select
+        v-model="basemap"
+        aria-label="Basemap"
+        class="absolute inset-0 cursor-pointer opacity-0"
+      >
+        <option v-for="b in BASEMAPS" :key="b" :value="b">
+          {{ b[0]!.toUpperCase() + b.slice(1) }}
+        </option>
+      </select>
+    </div>
     <div
       class="absolute top-2.5 left-1/2 flex w-56 -translate-x-1/2 flex-col rounded-md border border-stone-300 bg-white px-3 py-1 shadow-sm"
     >

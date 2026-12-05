@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Download, Info } from "@lucide/vue";
 import { computed, onMounted, ref, watch } from "vue";
 import { allPlaces } from "./addresses";
 import { api } from "./api";
@@ -17,6 +18,13 @@ const place = ref<Place | null>(null);
 const managerId = ref<number | null>(null);
 const about = ref(false);
 const mapView = ref<InstanceType<typeof MapView>>();
+const exportMenu = ref<HTMLDetailsElement>();
+
+// Close the export menu on any click except its own toggle (picking a format counts).
+function closeExport(e: MouseEvent) {
+  const menu = exportMenu.value;
+  if (menu?.open && !menu.querySelector("summary")!.contains(e.target as Node)) menu.open = false;
+}
 
 const pin = computed(() => place.value?.pos ?? null);
 
@@ -96,6 +104,7 @@ function onKey(e: KeyboardEvent) {
 onMounted(() => {
   addEventListener("popstate", openFromUrl);
   addEventListener("keydown", onKey);
+  addEventListener("click", closeExport);
   openFromUrl();
   loadParcels();
   loadManagers();
@@ -121,21 +130,46 @@ onMounted(() => {
             alt=""
             class="size-8 rounded-lg shadow-sm transition-transform duration-200 motion-safe:group-hover:scale-110"
           />
-          Renter <span class="-ml-1 text-teal-700">Wiki</span>
+          Camberville Rental <span class="-ml-1 text-teal-700">Wiki</span>
         </button>
       </h1>
       <p class="hidden text-center text-sm leading-tight text-balance md:block">
         <span class="text-stone-500">
-          Tenant-managed database of rental history in Somerville · Cambridge · Medford
+          Open database of rental history in Somerville · Cambridge · Medford
         </span>
       </p>
-      <button
-        type="button"
-        class="ml-auto justify-self-end rounded-full px-4 py-2 text-sm font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800"
-        @click="openAbout"
-      >
-        About
-      </button>
+      <div class="ml-auto flex items-center justify-self-end">
+        <details v-if="parcels.length" ref="exportMenu" class="relative">
+          <summary
+            class="flex cursor-pointer list-none items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800 [&::-webkit-details-marker]:hidden"
+          >
+            <Download class="size-4" aria-hidden="true" />
+            Export
+          </summary>
+          <div
+            class="absolute right-0 mt-1 flex w-36 flex-col rounded-xl border border-stone-200 bg-white p-1 text-sm shadow-lg"
+          >
+            <a
+              v-for="f in ['csv', 'geojson']"
+              :key="f"
+              :href="`/api/export/${f}`"
+              download
+              class="flex items-center gap-2 rounded-lg px-3 py-2 hover:bg-stone-50 hover:text-teal-800"
+            >
+              <Download class="size-4 shrink-0 text-stone-400" aria-hidden="true" />
+              {{ f === "csv" ? "CSV" : "GeoJSON" }}
+            </a>
+          </div>
+        </details>
+        <button
+          type="button"
+          class="flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800"
+          @click="openAbout"
+        >
+          <Info class="size-4" aria-hidden="true" />
+          About
+        </button>
+      </div>
     </header>
     <main class="flex min-h-0 flex-1 flex-col md:flex-row">
       <aside
@@ -162,7 +196,7 @@ onMounted(() => {
         <ManagerPanel v-else-if="managerId" :id="managerId" @open-parcel="openParcel" />
         <section v-else-if="about" class="flex flex-col gap-3">
           <h2 class="text-2xl font-bold tracking-tight text-stone-900">
-            About Renter Wiki
+            About Camberville Rental Wiki
           </h2>
           <p class="text-stone-600">
             Landlords are free to hike rents as they please, especially when new tenants move in who

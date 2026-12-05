@@ -100,6 +100,50 @@ app.get("/parcels", async (c) => {
 
 app.get("/parcels/:id", async (c) => c.json(await detail(getDb(c.env.DB), c.req.param("id"))));
 
+// Every rent on record, one row per unit-month, as CSV or GeoJSON points. Only parcels with rents.
+app.get("/export/:format{csv|geojson}", async (c) => {
+  const rows = await getDb(c.env.DB)
+    .select({
+      parcel_id: parcels.id,
+      address: parcels.label,
+      lat: parcels.lat,
+      lng: parcels.lng,
+      manager: managers.name,
+      individual_landlord: parcels.individual,
+      unit: units.name,
+      bedrooms: units.bedrooms,
+      bathrooms: units.bathrooms,
+      month: rents.month,
+      rent: rents.amount,
+    })
+    .from(rents)
+    .innerJoin(units, eq(units.id, rents.unitId))
+    .innerJoin(parcels, eq(parcels.id, units.parcelId))
+    .leftJoin(managers, eq(managers.id, parcels.managerId))
+    .orderBy(asc(parcels.label), asc(units.name), asc(rents.month));
+  const format = c.req.param("format");
+  c.header("Content-Disposition", `attachment; filename="rents.${format}"`);
+  if (format === "geojson") {
+    c.header("Content-Type", "application/geo+json");
+    return c.body(
+      JSON.stringify({
+        type: "FeatureCollection",
+        features: rows.map(({ lat, lng, ...properties }) => ({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [lng, lat] },
+          properties,
+        })),
+      }),
+    );
+  }
+  // Quote text, and defuse leading = + - @ so spreadsheets don't run user-entered formulas.
+  const cell = (v: unknown) =>
+    typeof v === "string" ? `"${v.replace(/^[=+\-@]/, "'$&").replaceAll('"', '""')}"` : (v ?? "");
+  const lines = rows.map((r) => Object.values(r).map(cell).join(","));
+  c.header("Content-Type", "text/csv; charset=utf-8");
+  return c.body([Object.keys(rows[0] ?? {}).join(","), ...lines].join("\n") + "\n");
+});
+
 // Sets who manages the building: a company, an individual (no details kept), or unknown.
 app.put("/parcels/:id/manager", async (c) => {
   const id = c.req.param("id");
