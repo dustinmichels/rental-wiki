@@ -378,7 +378,7 @@ onMounted(() => {
           <section class="flex flex-col gap-2">
             <h2 class="text-xl font-bold tracking-tight text-stone-900">Find your building</h2>
             <p class="text-sm text-stone-500">
-              Search an address, or zoom in and click any dot on the map. No account needed.
+              Search an address, or zoom in and click on the map.
             </p>
             <AddressSearch :towns="area.towns" @pick="openPlace" />
           </section>
