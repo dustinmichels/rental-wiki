@@ -48,6 +48,11 @@ test("a pasted address with state and ZIP still matches", async () => {
   );
 });
 
+test("Saint and St match each other", async () => {
+  expect((await labels("15 saint john st"))[0]).toBe("15 St John St, Jamaica Plain, Boston");
+  expect(await labels("1 st johns rd")).toContain("1 Saint Johns Rd, Cambridge");
+});
+
 test("a number inside a range matches the building", async () => {
   expect(await labels("5 gray st, cambridge")).toContain("1-11 Gray St, Cambridge");
 });

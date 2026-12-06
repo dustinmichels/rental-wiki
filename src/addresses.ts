@@ -5,9 +5,11 @@ type Row = Omit<Place, "pos"> & { lat: number; lng: number };
 type Entry = Place & { lo: number; hi: number; street: string[]; place: string[] };
 
 // Assessor data uses USPS abbreviations; also index the full word so "8 willow avenue" matches.
-const FULL: Record<string, string> = {
+// "St" is also Saint, spelled either way: "St John St" in Boston, "Saint Johns Rd" in Cambridge.
+const FULL: Record<string, string | string[]> = {
   ave: "avenue",
-  st: "street",
+  st: ["street", "saint"],
+  saint: "st",
   av: "avenue",
   rd: "road",
   pl: "place",
