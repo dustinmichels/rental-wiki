@@ -130,12 +130,13 @@ onMounted(() => {
             alt=""
             class="size-8 rounded-lg shadow-sm transition-transform duration-200 motion-safe:group-hover:scale-110"
           />
-          Camberville Rental <span class="-ml-1 text-teal-700">Wiki</span>
+          Rent <span class="-ml-1 text-teal-700">Wiki</span>
         </button>
       </h1>
       <p class="hidden text-center text-sm leading-tight text-balance md:block">
         <span class="text-stone-500">
-          Open database of rental history in Somerville · Cambridge · Medford
+          Open database of rent hikes, to build transparency and tenant power. Currently limited to
+          Somerville, Cambridge, and Medford, MA.
         </span>
       </p>
       <div class="ml-auto flex items-center justify-self-end">

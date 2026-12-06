@@ -15,6 +15,8 @@ it. Nothing is deleted, only hidden, and every write is recorded in the `edits` 
 - **Managed by**: pick an existing management company, add a new one (name and office address),
   or tick "individual landlord". Individual landlords get no profile and no personal details.
   Each company has a profile page listing its buildings.
+- **Export**: every visible rent as CSV or GeoJSON points (`/api/export/csv`, `/api/export/geojson`),
+  linked from the app.
 
 ## Stack
 
@@ -25,9 +27,9 @@ Worker via `@cloudflare/vite-plugin`:
 - **API**: `/api/*`, handled by the Worker in `worker/index.ts`. No login.
 - **Database**: Cloudflare D1 (`rental-wiki`), accessed with Drizzle. Migrations live in `drizzle/`.
 - **Map**: MapLibre GL with OpenFreeMap vector tiles. Zoomed out, 2020 Census tracts (below
-  zoom 13) and block groups (13 to 15) are shaded by the median of their units' latest rents,
-  recomputed in the browser whenever rents change. Parcel outlines show from zoom 15;
-  buildings with data get a light fill.
+  zoom 13) and block groups (13 to 15) are shaded by the median per-person rent (each unit's latest
+  rent divided by its bedrooms, studio = 1) of the units inside them, recomputed in the browser
+  whenever rents change. Parcel outlines show from zoom 15; buildings with data get a light fill.
   Address search uses the local assessor data only (see [Address data](#address-data)).
 
 Config lives in `wrangler.jsonc`. Everything fits Cloudflare's free plans.
@@ -38,7 +40,7 @@ Config lives in `wrangler.jsonc`. Everything fits Cloudflare's free plans.
 bun install
 bun run db:migrate:local   # once, and after each new migration
 bun run dev                # one Vite server: Vue app + Worker (workerd, local D1)
-bun test                   # address search tests
+bun test                   # address search and area median tests
 ```
 
 ## Deploying
