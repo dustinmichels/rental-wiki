@@ -4,10 +4,12 @@ Like Wikipedia: adding is easy, undoing a bad edit is cheaper than making one. U
 anonymous editors' IPs are never shown or stored in the clear (tenants fear landlord retaliation).
 
 - [x] **Never delete or overwrite.** Every write is logged in `edits` (entity, action, before/after
-      JSON, HMAC of the IP, time). Deletes only set `hidden`; hidden rows are left out of every read.
+      JSON, note, HMAC of the IP, time). Deletes only set `hidden`; hidden rows are left out of
+      every read.
 - [x] **Adding stays easy, removing gets hard.** Rents and units older than 24 hours, or added by
-      someone else, are read-only and have a "flag" button instead. A row is hidden once 3
-      different people (IP hashes) flag it since its last change.
+      someone else, can't be deleted, but anyone can edit them (pencil) with a required note.
+      Edited rows show a history button listing every change and note. (Replaced the earlier
+      3-flags-hide system; rows it already hid stay hidden.)
 - [x] **Let people fix their own mistakes.** Each browser keeps a random token in localStorage
       (`src/api.ts`); its creator may edit or delete a row for 24 hours.
 - [ ] **Sanity filters.** Reject or flag amounts outside roughly $300–$15k, dates in the future, and

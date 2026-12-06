@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import { Flag, X } from "@lucide/vue";
+import { History, Pencil, X } from "@lucide/vue";
 import { computed, ref } from "vue";
 import { api, errorText } from "../api";
-import type { ParcelDetail, Unit } from "../types";
+import type { ParcelDetail, Rent, Unit } from "../types";
+import HistoryModal from "./HistoryModal.vue";
+import Modal from "./Modal.vue";
 
 // Spreadsheet-style rent history for one unit: rows this browser added in the last 24 hours save
-// on change; older rows are read-only and can be flagged. The last row adds one.
+// on change; anyone may change older rows through the pencil, with a note. The last row adds one.
 const props = defineProps<{ unit: Unit }>();
 const emit = defineEmits<{ update: [detail: ParcelDetail] }>();
 
 const newDate = ref("");
 const newAmount = ref("");
 const error = ref("");
-const note = ref("");
 const busy = ref(false);
 // Bumped after a failed edit so the inputs re-render with the saved values.
 const version = ref(0);
@@ -34,7 +35,6 @@ const changes = computed(() =>
 
 async function run(steps: () => Promise<ParcelDetail>) {
   error.value = "";
-  note.value = "";
   busy.value = true;
   try {
     emit("update", await steps());
@@ -48,8 +48,9 @@ async function run(steps: () => Promise<ParcelDetail>) {
   }
 }
 
-const put = (date: string, amount: number) =>
-  api<ParcelDetail>(`units/${props.unit.id}/rents/${date}`, "PUT", { amount });
+// `note` is required when changing a row that isn't this browser's.
+const put = (date: string, amount: number, note?: string) =>
+  api<ParcelDetail>(`units/${props.unit.id}/rents/${date}`, "PUT", { amount, note });
 const del = (date: string) => api<ParcelDetail>(`units/${props.unit.id}/rents/${date}`, "DELETE");
 // Accept pasted amounts like "$2,875.00".
 const parseAmount = (value: string) => Number(value.replace(/[$,\s]/g, ""));
@@ -72,11 +73,23 @@ function remove(date: string) {
   if (confirm(`Delete the rent for ${date}?`)) run(() => del(date));
 }
 
-async function flag(date: string) {
-  if (!confirm(`Flag the rent for ${date} as wrong? It's hidden once a few people flag it.`))
-    return;
-  const path = `units/${props.unit.id}/rents/${date}/flag`;
-  if (await run(() => api<ParcelDetail>(path, "POST"))) note.value = "Thanks, flagged.";
+// The rent being changed through the pencil dialog, and the one whose history is open.
+const editing = ref<Rent | null>(null);
+const editAmount = ref("");
+const editNote = ref("");
+const history = ref<Rent | null>(null);
+
+function startEdit(r: Rent) {
+  error.value = "";
+  editing.value = r;
+  editAmount.value = String(r.amount);
+  editNote.value = "";
+}
+
+async function saveEdit() {
+  const { date } = editing.value!;
+  if (await run(() => put(date, parseAmount(editAmount.value), editNote.value)))
+    editing.value = null;
 }
 
 // Parse as local midnight: a bare "YYYY-MM-DD" is UTC and would show the previous day here.
@@ -101,10 +114,10 @@ async function add() {
     <table class="w-full table-fixed border-collapse text-sm">
       <thead>
         <tr class="text-left text-xs font-semibold tracking-wider text-stone-400 uppercase">
-          <th class="w-[38%] px-1 pb-1 font-semibold">Start date</th>
-          <th class="w-[27%] px-1 pb-1 font-semibold">Rent / month</th>
+          <th class="w-[34%] px-1 pb-1 font-semibold">Start date</th>
+          <th class="w-[22%] px-1 pb-1 font-semibold">Rent/mo</th>
           <th class="px-1 pb-1 font-semibold">Change</th>
-          <th class="w-8"></th>
+          <th class="w-16"></th>
         </tr>
       </thead>
       <tbody :key="version">
@@ -136,32 +149,44 @@ async function add() {
             <td class="px-1.5 py-1.5">{{ dateLabel(r.date) }}</td>
             <td class="px-1.5 py-1.5 tabular-nums">${{ r.amount.toLocaleString("en-US") }}</td>
           </template>
-          <td class="truncate px-2 text-xs" :class="changes[i]!.color">
+          <td class="px-2 text-xs whitespace-nowrap" :class="changes[i]!.color">
             {{ changes[i]!.text }}
           </td>
-          <td class="text-center">
-            <button
-              v-if="r.mine"
-              type="button"
-              class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-red-700"
-              :aria-label="`Delete rent for ${r.date}`"
-              title="Delete row"
-              :disabled="busy"
-              @click="remove(r.date)"
-            >
-              <X class="size-4" />
-            </button>
-            <button
-              v-else
-              type="button"
-              class="rounded-full p-1 text-stone-300 hover:bg-stone-100 hover:text-amber-700"
-              :aria-label="`Flag rent for ${r.date} as wrong`"
-              title="Flag as wrong"
-              :disabled="busy"
-              @click="flag(r.date)"
-            >
-              <Flag class="size-4" />
-            </button>
+          <td>
+            <div class="flex justify-end">
+              <button
+                v-if="r.edited"
+                type="button"
+                class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-teal-700"
+                :aria-label="`History of rent for ${r.date}`"
+                title="Edit history"
+                @click="history = r"
+              >
+                <History class="size-4" />
+              </button>
+              <button
+                v-if="r.mine"
+                type="button"
+                class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-red-700"
+                :aria-label="`Delete rent for ${r.date}`"
+                title="Delete row"
+                :disabled="busy"
+                @click="remove(r.date)"
+              >
+                <X class="size-4" />
+              </button>
+              <button
+                v-else
+                type="button"
+                class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-teal-700"
+                :aria-label="`Edit rent for ${r.date}`"
+                title="Edit"
+                :disabled="busy"
+                @click="startEdit(r)"
+              >
+                <Pencil class="size-4" />
+              </button>
+            </div>
           </td>
         </tr>
         <tr class="border-t border-dashed border-stone-300 bg-stone-50/60">
@@ -193,6 +218,41 @@ async function add() {
       </tbody>
     </table>
     <p v-if="error" class="mt-2 text-sm text-red-700" role="alert">{{ error }}</p>
-    <p v-else-if="note" class="mt-2 text-sm text-stone-500" role="status">{{ note }}</p>
+    <Modal
+      v-if="editing"
+      :title="`Edit rent from ${dateLabel(editing.date)}`"
+      @close="editing = null"
+    >
+      <form class="flex flex-col gap-3" @submit.prevent="saveEdit">
+        <label class="label">
+          Rent / month
+          <input v-model="editAmount" class="field" type="text" inputmode="decimal" required />
+        </label>
+        <label class="label">
+          Why are you changing it?
+          <textarea
+            v-model="editNote"
+            class="field"
+            rows="3"
+            required
+            maxlength="500"
+            placeholder="e.g. I live here and the lease says $2,900"
+          />
+        </label>
+        <p class="text-xs text-stone-500">The old value and your note stay in the edit history.</p>
+        <p v-if="error" class="text-sm text-red-700" role="alert">{{ error }}</p>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn-ghost" @click="editing = null">Cancel</button>
+          <button type="submit" class="btn" :disabled="busy">Save</button>
+        </div>
+      </form>
+    </Modal>
+    <HistoryModal
+      v-if="history"
+      entity="rent"
+      :id="history.id"
+      :title="`rent from ${dateLabel(history.date)}`"
+      @close="history = null"
+    />
   </div>
 </template>

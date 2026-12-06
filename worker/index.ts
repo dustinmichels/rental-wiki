@@ -1,11 +1,11 @@
 import { Hono, type Context } from "hono";
-import { and, asc, count, desc, eq, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, ne, sql } from "drizzle-orm";
 import { getDb, type Db } from "./db";
 import { edits, managers, parcels, rents, unlabelledRoom, units } from "./db/schema";
 
-// Anonymous wiki: no login. Anyone may add data. Whoever added a unit or rent may change or delete
-// it for 24 hours; after that it is read-only and can only be flagged. Every write is logged in
-// `edits`, and nothing is deleted, only hidden.
+// Anonymous wiki: no login. Anyone may add data, and anyone may change it with a note saying why.
+// Whoever added a unit or rent may also change it without a note, or delete it, for 24 hours.
+// Every write is logged in `edits`, and nothing is deleted, only hidden.
 // shortcut: no rate limiting or bot check; add a Workers Rate Limiting binding and Turnstile if
 // spam shows up (todo.md).
 const app = new Hono<{ Bindings: Env }>().basePath("/api");
@@ -17,7 +17,6 @@ const isDate = (d: string) =>
   /^(19|20)\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d) &&
   new Date(d).toISOString().slice(0, 10) === d;
 const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
-const FLAGS_TO_HIDE = 3; // distinct people (IP hashes) since the row last changed
 // Around Cambridge, Medford and Somerville (the towns in public/addresses/).
 const inArea = (lat: number, lng: number) =>
   lat > 42.3 && lat < 42.5 && lng > -71.25 && lng < -70.95;
@@ -32,16 +31,40 @@ const body = (c: { req: { json: () => Promise<unknown> } }) =>
 const bad = (error: string) => Response.json({ error }, { status: 400 });
 const locked = () =>
   Response.json(
-    {
-      error:
-        "Only the person who added this can change it, within 24 hours. If it's wrong, flag it.",
-    },
+    { error: "Only the person who added this can delete it, within 24 hours. You can edit it." },
     { status: 403 },
   );
+const noteOf = (b: Record<string, unknown>) => str(b.note, 500) || null;
+const NOTE_REQUIRED = "Add a note saying why you're changing it (up to 500 characters)";
 
 // "Unit 2", "Apt 2", "#2" → "2". Blank ("") = the whole building.
 const unitName = (v: unknown) =>
   str(v ?? "", 30)?.replace(/^(unit|apt\.?|apartment|#)\s*/i, "") ?? null;
+
+type Kind = (typeof units.$inferSelect)["kind"];
+type UnitFields = { name: string; room: string; bedrooms: number | null; bathrooms: number | null };
+// A unit's editable fields, validated for its kind; a string is the error to show. Houses and
+// units need a bedroom count (units also a number); a room is one bedroom with a shared bath, so
+// its size isn't asked and stays null.
+function unitFields(kind: Kind, b: Record<string, unknown>): UnitFields | string {
+  const name = kind === "house" ? "" : unitName(b.name);
+  if (name == null) return "Unit number must be at most 30 characters";
+  if (kind === "unit" && !name) return "Unit number is required";
+  const room = kind === "room" ? str(b.room ?? "", 30) : "";
+  if (room == null) return "Room must be at most 30 characters";
+  if (kind === "room") return { name, room, bedrooms: null, bathrooms: null };
+  const { bedrooms, bathrooms: baths } = b;
+  if (!Number.isInteger(bedrooms) || (bedrooms as number) < 0 || (bedrooms as number) > 20)
+    return "Bedrooms must be a whole number from 0 (studio) to 20";
+  if (
+    baths != null &&
+    (typeof baths !== "number" || !Number.isInteger(baths * 2) || baths < 0 || baths > 20)
+  )
+    return "Bathrooms must be a number from 0 to 20, in halves (e.g. 1.5)";
+  return { name, room, bedrooms: bedrooms as number, bathrooms: (baths as number | null) ?? null };
+}
+const taken = (f: UnitFields) =>
+  `${f.room ? `Room ${f.room}` : f.name ? `Unit ${f.name}` : "The whole house"} already exists`;
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const hex = (b: ArrayBuffer) =>
@@ -54,7 +77,7 @@ async function ownerOf(c: C) {
   return hex(await crypto.subtle.digest("SHA-256", utf8(token)));
 }
 
-// HMAC of the client IP, so flags can count distinct people without storing IPs.
+// HMAC of the client IP, so the log can tell people apart without storing IPs.
 async function ipOf(c: C) {
   if (!c.env.IP_SALT) throw new Error("IP_SALT secret is not set");
   const key = await crypto.subtle.importKey(
@@ -81,7 +104,15 @@ const log = (
   action: Edit["action"],
   before: unknown = null,
   after: unknown = null,
-) => db.insert(edits).values({ entity, entityId: String(entityId), action, before, after, ip });
+  note: string | null = null,
+) =>
+  db.insert(edits).values({ entity, entityId: String(entityId), action, before, after, note, ip });
+
+// True when the log has a change (beyond the create) for this row, so the client offers history.
+// The table name is spelled out: drizzle leaves columns unqualified in single-table selects, and
+// a bare "id" here would mean edits.id.
+const edited = (entity: "unit" | "rent", table: "units" | "rents") =>
+  sql<number>`EXISTS (SELECT 1 FROM edits e WHERE e.entity = ${entity} AND e.entityId = CAST(${sql.identifier(table)}.id AS TEXT) AND e.action = 'update')`;
 
 const visibleUnit = (db: Db, id: number) =>
   db
@@ -94,31 +125,6 @@ const visibleRent = (db: Db, unitId: number, date: string) =>
     .select()
     .from(rents)
     .where(and(eq(rents.unitId, unitId), eq(rents.date, date), eq(rents.hidden, false)));
-
-// Logs a flag, and hides the row once FLAGS_TO_HIDE different people flagged it since its last
-// non-flag edit (so a correction or re-add starts the count over).
-async function flag(db: Db, ip: string, entity: "unit" | "rent", id: number) {
-  await log(db, ip, entity, id, "flag");
-  const entityId = String(id);
-  const [r] = await db
-    .select({ n: sql<number>`count(DISTINCT ${edits.ip})` })
-    .from(edits)
-    .where(
-      and(
-        eq(edits.entity, entity),
-        eq(edits.entityId, entityId),
-        eq(edits.action, "flag"),
-        sql`${edits.id} > coalesce((SELECT max(e2.id) FROM edits e2 WHERE e2.entity = ${entity} AND e2.entityId = ${entityId} AND e2.action <> 'flag'), 0)`,
-      ),
-    );
-  if (r!.n < FLAGS_TO_HIDE) return;
-  await db.batch([
-    entity === "unit"
-      ? db.update(units).set({ hidden: true }).where(eq(units.id, id))
-      : db.update(rents).set({ hidden: true }).where(eq(rents.id, id)),
-    log(db, ip, entity, id, "hide"),
-  ]);
-}
 
 // Creates the parcel row the first time anyone adds data to it. Label and position come from the
 // client's copy of the assessor data; only the first writer's copy is kept.
@@ -138,17 +144,19 @@ async function detail(db: Db, id: string, owner: string | null) {
     ? await db.select().from(managers).where(eq(managers.id, parcel.managerId))
     : [];
   const unitRows = await db
-    .select()
+    .select({ ...getTableColumns(units), edited: edited("unit", "units") })
     .from(units)
     .where(and(eq(units.parcelId, id), eq(units.hidden, false)))
     .orderBy(asc(units.name));
   const rentRows = await db
     .select({
+      id: rents.id,
       unitId: rents.unitId,
       date: rents.date,
       amount: rents.amount,
       owner: rents.owner,
       createdAt: rents.createdAt,
+      edited: edited("rent", "rents"),
     })
     .from(rents)
     .innerJoin(units, eq(units.id, rents.unitId))
@@ -166,9 +174,16 @@ async function detail(db: Db, id: string, owner: string | null) {
       bedrooms: u.bedrooms,
       bathrooms: u.bathrooms,
       mine: mine(u, owner),
+      edited: Boolean(u.edited),
       rents: rentRows
         .filter((r) => r.unitId === u.id)
-        .map((r) => ({ date: r.date, amount: r.amount, mine: mine(r, owner) })),
+        .map((r) => ({
+          id: r.id,
+          date: r.date,
+          amount: r.amount,
+          mine: mine(r, owner),
+          edited: Boolean(r.edited),
+        })),
     })),
   };
 }
@@ -315,7 +330,6 @@ app.put("/parcels/:id/manager", async (c) => {
 });
 
 // Re-adding a hidden unit's name brings it back, as a new unit owned by whoever re-added it.
-// Houses and units need a bedroom count (units also a number); rooms need nothing.
 app.post("/parcels/:id/units", async (c) => {
   const id = c.req.param("id");
   if (!PARCEL_ID.test(id)) return c.json({ error: "not found" }, 404);
@@ -325,31 +339,14 @@ app.post("/parcels/:id/units", async (c) => {
   const b = await body(c);
   const kind = (["house", "unit", "room"] as const).find((k) => k === b.kind);
   if (!kind) return bad("Pick house, unit or room");
-  const name = kind === "house" ? "" : unitName(b.name);
-  if (name == null) return bad("Unit number must be at most 30 characters");
-  if (kind === "unit" && !name) return bad("Unit number is required");
-  const room = kind === "room" ? str(b.room ?? "", 30) : "";
-  if (room == null) return bad("Room must be at most 30 characters");
-  // A room is one bedroom with a shared bath, so its size isn't asked and stays null.
-  const values = { kind, bedrooms: null as number | null, bathrooms: null as number | null, owner };
-  if (kind !== "room") {
-    const { bedrooms, bathrooms } = b;
-    if (!Number.isInteger(bedrooms) || (bedrooms as number) < 0 || (bedrooms as number) > 20)
-      return bad("Bedrooms must be a whole number from 0 (studio) to 20");
-    const baths = bathrooms as number | null | undefined;
-    if (
-      baths != null &&
-      (typeof baths !== "number" || !Number.isInteger(baths * 2) || baths < 0 || baths > 20)
-    )
-      return bad("Bathrooms must be a number from 0 to 20, in halves (e.g. 1.5)");
-    values.bedrooms = bedrooms as number;
-    values.bathrooms = baths ?? null;
-  }
+  const f = unitFields(kind, b);
+  if (typeof f === "string") return bad(f);
+  const values = { kind, bedrooms: f.bedrooms, bathrooms: f.bathrooms, owner };
   const err = await ensureParcel(db, id, b);
   if (err) return bad(err);
   const [row] = await db
     .insert(units)
-    .values({ parcelId: id, name, room, ...values })
+    .values({ parcelId: id, name: f.name, room: f.room, ...values })
     .onConflictDoUpdate({
       target: [units.parcelId, units.name, units.room],
       targetWhere: unlabelledRoom,
@@ -357,18 +354,8 @@ app.post("/parcels/:id/units", async (c) => {
       setWhere: eq(units.hidden, true),
     })
     .returning();
-  if (!row)
-    return bad(
-      `${room ? `Room ${room}` : name ? `Unit ${name}` : "The whole house"} already exists`,
-    );
-  await log(db, ip, "unit", row.id, "create", null, {
-    parcelId: id,
-    kind,
-    name,
-    room,
-    bedrooms: values.bedrooms,
-    bathrooms: values.bathrooms,
-  });
+  if (!row) return bad(taken(f));
+  await log(db, ip, "unit", row.id, "create", null, { parcelId: id, kind, ...f });
   return c.json(await detail(db, id, owner), 201);
 });
 
@@ -392,22 +379,49 @@ app.delete("/units/:id", async (c) => {
   return c.json(await detail(db, unit.parcelId, owner));
 });
 
-app.post("/units/:id/flag", async (c) => {
+// Changes a unit's number, room or size. Anyone may, with a note saying why; the log keeps the old
+// values.
+app.patch("/units/:id", async (c) => {
   const db = getDb(c.env.DB);
   const id = Number(c.req.param("id"));
   const [unit] = await visibleUnit(db, id);
   if (!unit) return c.json({ error: "not found" }, 404);
-  await flag(db, await ipOf(c), "unit", id);
+  const b = await body(c);
+  const note = noteOf(b);
+  if (!note) return bad(NOTE_REQUIRED);
+  const f = unitFields(unit.kind, b);
+  if (typeof f === "string") return bad(f);
+  // Same rule as the units_identity index, which also counts hidden units.
+  if (!(unit.kind === "room" && !f.room)) {
+    const [other] = await db
+      .select({ id: units.id })
+      .from(units)
+      .where(
+        and(
+          eq(units.parcelId, unit.parcelId),
+          eq(units.name, f.name),
+          eq(units.room, f.room),
+          ne(units.id, id),
+        ),
+      );
+    if (other) return bad(taken(f));
+  }
+  const { name, room, bedrooms, bathrooms } = unit;
+  await db.batch([
+    db.update(units).set(f).where(eq(units.id, id)),
+    log(db, await ipOf(c), "unit", id, "update", { name, room, bedrooms, bathrooms }, f, note),
+  ]);
   return c.json(await detail(db, unit.parcelId, await ownerOf(c)));
 });
 
-// Adds a rent, or changes one this browser added in the last 24 hours. A date that was hidden
-// can be added again.
+// Adds a rent, or changes one. Changing someone else's, or one older than 24 hours, needs a note.
+// A date that was hidden can be added again.
 app.put("/units/:id/rents/:date", async (c) => {
   const db = getDb(c.env.DB);
   const unitId = Number(c.req.param("id"));
   const date = c.req.param("date");
-  const amount = Number((await body(c)).amount);
+  const b = await body(c);
+  const amount = Number(b.amount);
   if (!isDate(date)) return bad("Date must look like 2025-09-01");
   if (!Number.isInteger(amount) || amount < 1 || amount > 100_000)
     return bad("Rent must be a whole dollar amount between $1 and $100,000");
@@ -417,10 +431,11 @@ app.put("/units/:id/rents/:date", async (c) => {
   const owner = await ownerOf(c);
   const [old] = await visibleRent(db, unitId, date);
   if (old) {
-    if (!mine(old, owner)) return locked();
+    const note = noteOf(b);
+    if (!mine(old, owner) && !note) return bad(NOTE_REQUIRED);
     await db.batch([
       db.update(rents).set({ amount }).where(eq(rents.id, old.id)),
-      log(db, ip, "rent", old.id, "update", { amount: old.amount }, { amount }),
+      log(db, ip, "rent", old.id, "update", { amount: old.amount }, { amount }, note),
     ]);
   } else {
     const [row] = await db
@@ -451,15 +466,28 @@ app.delete("/units/:id/rents/:date", async (c) => {
   return c.json(await detail(db, unit.parcelId, owner));
 });
 
-app.post("/units/:id/rents/:date/flag", async (c) => {
-  const db = getDb(c.env.DB);
-  const unitId = Number(c.req.param("id"));
-  const [unit] = await visibleUnit(db, unitId);
-  const [rent] = unit ? await visibleRent(db, unitId, c.req.param("date")) : [];
-  if (!unit || !rent) return c.json({ error: "not found" }, 404);
-  await flag(db, await ipOf(c), "rent", rent.id);
-  return c.json(await detail(db, unit.parcelId, await ownerOf(c)));
-});
+// Change history of one unit or rent, newest first. IP hashes stay private.
+app.get("/edits/:entity{unit|rent}/:id", async (c) =>
+  c.json(
+    await getDb(c.env.DB)
+      .select({
+        action: edits.action,
+        before: edits.before,
+        after: edits.after,
+        note: edits.note,
+        createdAt: edits.createdAt,
+      })
+      .from(edits)
+      .where(
+        and(
+          eq(edits.entity, c.req.param("entity") as "unit" | "rent"),
+          eq(edits.entityId, c.req.param("id")),
+          ne(edits.action, "flag"),
+        ),
+      )
+      .orderBy(desc(edits.id)),
+  ),
+);
 
 app.get("/managers", async (c) => {
   const rows = await getDb(c.env.DB)

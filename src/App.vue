@@ -240,9 +240,9 @@ onMounted(() => {
     </header>
     <main class="flex min-h-0 flex-1 flex-col md:flex-row">
       <aside
-        class="order-2 flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-stone-200 bg-white p-5 md:order-1 md:w-md md:flex-none md:border-t-0 md:border-r"
+        class="order-2 flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-stone-200 bg-white p-4 md:order-1 md:w-120 md:flex-none md:border-t-0 md:border-r"
       >
-        <div class="mb-4 flex items-center justify-between gap-3">
+        <div class="mb-3 flex items-center justify-between gap-3">
           <label class="flex items-center gap-2 text-sm font-medium text-stone-700">
             Year
             <select v-model="year" class="field w-auto">
@@ -256,7 +256,7 @@ onMounted(() => {
         </div>
         <button
           v-if="place || managerId || about || list"
-          class="-ml-3 mb-3 self-start rounded-full px-4 py-2 text-base font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800"
+          class="-ml-3 mb-2 self-start rounded-full px-3 py-1.5 text-base font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800"
           @click="home"
         >
           ← All buildings
@@ -273,8 +273,8 @@ onMounted(() => {
           @open-manager="openManager"
         />
         <ManagerPanel v-else-if="managerId" :id="managerId" @open-parcel="openParcel" />
-        <section v-else-if="about" class="flex flex-col gap-3">
-          <h2 class="text-2xl font-bold tracking-tight text-stone-900">About Rent Wiki</h2>
+        <section v-else-if="about" class="flex flex-col gap-2">
+          <h2 class="text-xl font-bold tracking-tight text-stone-900">About Rent Wiki</h2>
           <p class="text-stone-600">
             Landlords are free to hike rents as they please, especially when new tenants move in who
             don't know what the previous renters paid.
@@ -311,11 +311,11 @@ onMounted(() => {
           <h2 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
             {{ unitCount }} {{ unitCount === 1 ? "unit" : "units" }} listed for {{ year }}
           </h2>
-          <ul class="flex flex-col gap-1">
+          <ul class="flex flex-col">
             <li v-for="p in parcels" :key="p.id">
               <button
                 type="button"
-                class="flex w-full justify-between gap-3 rounded-xl px-3 py-2 text-left hover:bg-stone-50 hover:text-teal-800"
+                class="flex w-full justify-between gap-3 rounded-lg px-3 py-1.5 text-left hover:bg-stone-50 hover:text-teal-800"
                 @click="openParcel(p.id)"
               >
                 <span class="truncate font-medium">{{ p.label }}</span>
@@ -331,11 +331,11 @@ onMounted(() => {
             {{ managers.length }}
             {{ managers.length === 1 ? "management company" : "management companies" }} listed
           </h2>
-          <ul class="flex flex-col gap-1">
+          <ul class="flex flex-col">
             <li v-for="m in managers" :key="m.id">
               <button
                 type="button"
-                class="flex w-full justify-between gap-3 rounded-xl px-3 py-2 text-left hover:bg-stone-50 hover:text-teal-800"
+                class="flex w-full justify-between gap-3 rounded-lg px-3 py-1.5 text-left hover:bg-stone-50 hover:text-teal-800"
                 @click="openManager(m.id)"
               >
                 <span class="truncate font-medium">{{ m.name }}</span>
@@ -347,18 +347,18 @@ onMounted(() => {
             </li>
           </ul>
         </section>
-        <div v-else class="flex flex-1 flex-col gap-6">
+        <div v-else class="flex flex-1 flex-col gap-4">
           <section class="flex flex-col gap-2">
-            <h2 class="text-2xl font-bold tracking-tight text-stone-900">Find your building</h2>
+            <h2 class="text-xl font-bold tracking-tight text-stone-900">Find your building</h2>
             <p class="text-sm text-stone-500">
               Search an address, or zoom in and click any dot on the map. No account needed.
             </p>
             <AddressSearch @pick="openPlace" />
           </section>
-          <nav class="flex flex-col gap-1">
+          <nav class="flex flex-col">
             <button
               type="button"
-              class="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left font-medium hover:bg-stone-50 hover:text-teal-800"
+              class="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-left font-medium hover:bg-stone-50 hover:text-teal-800"
               @click="openList('units')"
             >
               {{ unitCount }} {{ unitCount === 1 ? "unit" : "units" }} listed for {{ year }}
@@ -367,7 +367,7 @@ onMounted(() => {
             <button
               v-if="managers.length"
               type="button"
-              class="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left font-medium hover:bg-stone-50 hover:text-teal-800"
+              class="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-left font-medium hover:bg-stone-50 hover:text-teal-800"
               @click="openList('managers')"
             >
               {{ managers.length }}
@@ -375,13 +375,13 @@ onMounted(() => {
               <ChevronRight class="size-5 shrink-0 text-stone-400" aria-hidden="true" />
             </button>
           </nav>
-          <section class="mt-auto rounded-2xl bg-stone-50 p-4 ring-1 ring-stone-200">
-            <h2 class="mb-3 text-xs font-semibold tracking-wider text-stone-400 uppercase">
+          <section class="mt-auto rounded-xl bg-stone-50 p-3 ring-1 ring-stone-200">
+            <h2 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
               Median rent per person
             </h2>
-            <dl class="flex flex-col gap-3">
+            <dl class="flex flex-col gap-2">
               <div v-for="c in cities" :key="c.city">
-                <dt class="mb-1 text-sm font-medium text-stone-700">{{ c.city }}</dt>
+                <dt class="mb-0.5 text-sm font-medium text-stone-700">{{ c.city }}</dt>
                 <dd
                   v-for="(y, i) in c.years"
                   :key="y.year"

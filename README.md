@@ -3,8 +3,9 @@
 A wiki for rents. Find your building on the map (Somerville, Cambridge, Medford), add your unit,
 and log what you pay month by month in a small spreadsheet. There are no accounts. Anyone can add
 data; whoever added a unit or rent can change or delete it from the same browser for 24 hours.
-After that it is read-only, and anyone can flag it as wrong: three different people flagging hides
-it. Nothing is deleted, only hidden, and every write is recorded in the `edits` table.
+Anyone else (or anyone after that) can edit it with the pencil button, but must leave a note saying
+why; edited rows have a history button showing every change and note. Nothing is deleted, only
+hidden, and every write is recorded in the `edits` table.
 
 - **Buildings** are MassGIS assessor parcels. The assessor only splits a building into units for
   condos (one record per unit, sometimes with the unit number). Rentals like a three-family are one

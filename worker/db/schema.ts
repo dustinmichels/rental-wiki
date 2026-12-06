@@ -59,8 +59,8 @@ export const units = sqliteTable(
     // Asked for houses and units only; null for rooms and for rows from before they were asked.
     bedrooms: integer(), // 0 = studio
     bathrooms: real(), // optional; halves allowed, e.g. 1.5
-    // SHA-256 of the creator's browser token (src/api.ts); they may change or delete the row for
-    // 24 hours, after which it can only be flagged. Null for rows from before tokens.
+    // SHA-256 of the creator's browser token (src/api.ts); they may change without a note, or
+    // delete, the row for 24 hours. Null for rows from before tokens.
     owner: text(),
     hidden: hidden(),
     createdAt: createdAt(),
@@ -87,17 +87,19 @@ export const rents = sqliteTable(
 );
 
 // Append-only log of every write, so any change can be reviewed and undone by hand.
-// `ip` is an HMAC of the client IP with the IP_SALT secret: lets flags count distinct people
-// without storing addresses.
+// `ip` is an HMAC of the client IP with the IP_SALT secret: tells people apart without storing
+// addresses. `note` is the editor's reason, required when changing someone else's data.
 export const edits = sqliteTable(
   "edits",
   {
     id: integer().primaryKey({ autoIncrement: true }),
     entity: text({ enum: ["parcel", "manager", "unit", "rent"] }).notNull(),
     entityId: text().notNull(),
+    // "flag" and "hide" are from the retired flagging system; old rows still have them.
     action: text({ enum: ["create", "update", "delete", "flag", "hide"] }).notNull(),
     before: text({ mode: "json" }),
     after: text({ mode: "json" }),
+    note: text(),
     ip: text().notNull(),
     createdAt: createdAt(),
   },

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { Building2, Flag, Trash2 } from "@lucide/vue";
+import { Building2, History, Pencil, Trash2 } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { api, errorText } from "../api";
 import type { Manager, ParcelDetail, Place, Unit } from "../types";
 import ManagerPicker from "./ManagerPicker.vue";
 import RentTable from "./RentTable.vue";
+import HistoryModal from "./HistoryModal.vue";
+import Modal from "./Modal.vue";
 
 const props = defineProps<{ place: Place; managers: Manager[] }>();
 const emit = defineEmits<{ changed: []; managersChanged: []; openManager: [id: number] }>();
@@ -100,15 +102,47 @@ async function removeUnit(id: number, title: string) {
   }
 }
 
-// Units flagged from this page, so their button can say so.
-const flagged = ref(new Set<number>());
-async function flagUnit(id: number, title: string) {
-  if (!confirm(`Flag ${title} as wrong? It's hidden once a few people flag it.`)) return;
+// The unit being changed in the pencil dialog (a note is required), and the one whose history is
+// open.
+const editing = ref<Unit | null>(null);
+const edit = ref({
+  name: "",
+  room: "",
+  bedrooms: "" as number | "",
+  bathrooms: "" as number | "",
+  note: "",
+});
+const editError = ref("");
+const history = ref<Unit | null>(null);
+
+function startEdit(u: Unit) {
+  editError.value = "";
+  editing.value = u;
+  edit.value = {
+    name: u.name,
+    room: u.room,
+    bedrooms: u.bedrooms ?? "",
+    bathrooms: u.bathrooms ?? "",
+    note: "",
+  };
+}
+
+async function saveUnit() {
+  editError.value = "";
+  busy.value = true;
   try {
-    update(await api<ParcelDetail>(`units/${id}/flag`, "POST"));
-    flagged.value.add(id);
+    const { bathrooms, ...rest } = edit.value;
+    update(
+      await api<ParcelDetail>(`units/${editing.value!.id}`, "PATCH", {
+        ...rest,
+        bathrooms: bathrooms === "" ? null : bathrooms,
+      }),
+    );
+    editing.value = null;
   } catch (e) {
-    unitError.value = errorText(e);
+    editError.value = errorText(e);
+  } finally {
+    busy.value = false;
   }
 }
 </script>
@@ -130,12 +164,32 @@ async function flagUnit(id: number, title: string) {
     <p v-if="loadError" class="text-sm text-red-700" role="alert">{{ loadError }}</p>
     <p v-else-if="!detail" class="text-sm text-stone-500">Loading…</p>
     <template v-else>
-      <section class="rounded-2xl bg-stone-50 p-4 ring-1 ring-stone-200">
-        <h3 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
-          Managed by
-        </h3>
+      <section class="rounded-xl bg-stone-50 px-3 py-2 ring-1 ring-stone-200">
+        <div class="flex items-center gap-3">
+          <h3 class="shrink-0 text-xs font-semibold tracking-wider text-stone-400 uppercase">
+            Managed by
+          </h3>
+          <template v-if="!editingManager">
+            <button
+              v-if="detail.manager"
+              type="button"
+              class="min-w-0 truncate text-left font-semibold text-teal-800 hover:underline"
+              @click="emit('openManager', detail.manager.id)"
+            >
+              {{ detail.manager.name }}
+            </button>
+            <span v-else-if="detail.individual" class="font-medium text-stone-800">
+              An individual landlord
+            </span>
+            <span v-else class="text-stone-500">Unknown</span>
+            <button type="button" class="btn-ghost ml-auto py-1" @click="editingManager = true">
+              {{ detail.manager || detail.individual ? "Change" : "Add" }}
+            </button>
+          </template>
+        </div>
         <ManagerPicker
           v-if="editingManager"
+          class="mt-2"
           :managers
           :detail
           :where
@@ -146,23 +200,6 @@ async function flagUnit(id: number, title: string) {
           @created="emit('managersChanged')"
           @cancel="editingManager = false"
         />
-        <div v-else class="flex items-center justify-between gap-3">
-          <button
-            v-if="detail.manager"
-            type="button"
-            class="text-left font-semibold text-teal-800 hover:underline"
-            @click="emit('openManager', detail.manager.id)"
-          >
-            {{ detail.manager.name }}
-          </button>
-          <span v-else-if="detail.individual" class="font-medium text-stone-800">
-            An individual landlord
-          </span>
-          <span v-else class="text-stone-500">Unknown</span>
-          <button type="button" class="btn-ghost py-1" @click="editingManager = true">
-            {{ detail.manager || detail.individual ? "Change" : "Add" }}
-          </button>
-        </div>
       </section>
 
       <section class="flex flex-col gap-4">
@@ -194,27 +231,37 @@ async function flagUnit(id: number, title: string) {
                 </template>
               </span>
             </h4>
-            <button
-              v-if="unit.mine && !unit.rents.length"
-              type="button"
-              class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-red-700"
-              :aria-label="`Remove ${unitTitle(unit)}`"
-              title="Remove unit"
-              @click="removeUnit(unit.id, unitTitle(unit))"
-            >
-              <Trash2 class="size-4" />
-            </button>
-            <span v-else-if="flagged.has(unit.id)" class="text-xs text-stone-400">Flagged</span>
-            <button
-              v-else-if="!unit.mine"
-              type="button"
-              class="rounded-full p-1 text-stone-300 hover:bg-stone-100 hover:text-amber-700"
-              :aria-label="`Flag ${unitTitle(unit)} as wrong`"
-              title="Flag as wrong"
-              @click="flagUnit(unit.id, unitTitle(unit))"
-            >
-              <Flag class="size-4" />
-            </button>
+            <div class="flex">
+              <button
+                v-if="unit.edited"
+                type="button"
+                class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-teal-700"
+                :aria-label="`History of ${unitTitle(unit)}`"
+                title="Edit history"
+                @click="history = unit"
+              >
+                <History class="size-4" />
+              </button>
+              <button
+                type="button"
+                class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-teal-700"
+                :aria-label="`Edit ${unitTitle(unit)}`"
+                title="Edit"
+                @click="startEdit(unit)"
+              >
+                <Pencil class="size-4" />
+              </button>
+              <button
+                v-if="unit.mine && !unit.rents.length"
+                type="button"
+                class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-red-700"
+                :aria-label="`Remove ${unitTitle(unit)}`"
+                title="Remove unit"
+                @click="removeUnit(unit.id, unitTitle(unit))"
+              >
+                <Trash2 class="size-4" />
+              </button>
+            </div>
           </div>
           <RentTable :unit @update="update" />
         </div>
@@ -314,6 +361,71 @@ async function flagUnit(id: number, title: string) {
           <p class="text-xs text-stone-500">Unit number or floor only. No names.</p>
           <p v-if="unitError" class="text-sm text-red-700" role="alert">{{ unitError }}</p>
         </form>
+
+        <Modal v-if="editing" :title="`Edit ${unitTitle(editing)}`" @close="editing = null">
+          <form class="flex flex-col gap-3" @submit.prevent="saveUnit">
+            <div class="flex items-end gap-2">
+              <label v-if="editing.kind !== 'house'" class="label grow">
+                Unit
+                <input
+                  v-model="edit.name"
+                  class="field"
+                  :required="editing.kind === 'unit'"
+                  maxlength="30"
+                />
+              </label>
+              <label v-if="editing.kind === 'room'" class="label w-36">
+                Room
+                <input v-model="edit.room" class="field" maxlength="30" />
+              </label>
+              <template v-else>
+                <label class="label w-20">
+                  Beds
+                  <input
+                    v-model="edit.bedrooms"
+                    class="field"
+                    type="number"
+                    required
+                    min="0"
+                    max="20"
+                    step="1"
+                    title="0 for a studio"
+                  />
+                </label>
+                <label class="label w-24">
+                  Baths
+                  <input
+                    v-model="edit.bathrooms"
+                    class="field"
+                    type="number"
+                    min="0"
+                    max="20"
+                    step="0.5"
+                  />
+                </label>
+              </template>
+            </div>
+            <label class="label">
+              Why are you changing it?
+              <textarea v-model="edit.note" class="field" rows="3" required maxlength="500" />
+            </label>
+            <p class="text-xs text-stone-500">
+              The old values and your note stay in the edit history.
+            </p>
+            <p v-if="editError" class="text-sm text-red-700" role="alert">{{ editError }}</p>
+            <div class="flex justify-end gap-2">
+              <button type="button" class="btn-ghost" @click="editing = null">Cancel</button>
+              <button type="submit" class="btn" :disabled="busy">Save</button>
+            </div>
+          </form>
+        </Modal>
+        <HistoryModal
+          v-if="history"
+          entity="unit"
+          :id="history.id"
+          :title="unitTitle(history)"
+          @close="history = null"
+        />
       </section>
     </template>
   </article>

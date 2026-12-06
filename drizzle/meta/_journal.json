@@ -43,6 +43,13 @@
       "when": 1796520676712,
       "tag": "0005_wooden_yellow_claw",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796521643246,
+      "tag": "0006_old_stephen_strange",
+      "breakpoints": true
     }
   ]
 }

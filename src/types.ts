@@ -10,9 +10,9 @@ export type Place = {
   count: number | null; // number of units, when the assessor knows
 };
 
-// `mine`: this browser added it less than 24 hours ago, so it may change or delete it.
-// Everything else is read-only and can only be flagged.
-export type Rent = { date: string; amount: number; mine: boolean }; // date: "YYYY-MM-DD", dollars
+// `mine`: this browser added it less than 24 hours ago, so it may change it freely or delete it.
+// Anyone may change the rest with a note. `edited`: it has changes in its history.
+export type Rent = { id: number; date: string; amount: number; mine: boolean; edited: boolean }; // date: "YYYY-MM-DD", dollars
 // house: the whole building (name ""). room: one bedroom with a shared bath inside unit `name`
 // ("" = in a house), optional `room` label; its rent is already per person.
 // bedrooms are null for rooms and for units added before they were asked for; bathrooms are
@@ -25,9 +25,19 @@ export type Unit = {
   bedrooms: number | null; // 0 = studio
   bathrooms: number | null;
   mine: boolean;
+  edited: boolean;
   rents: Rent[];
 };
 export type Manager = { id: number; name: string; address: string };
+
+// GET /api/edits/:entity/:id, newest first. `before`/`after` hold the changed fields.
+export type Edit = {
+  action: "create" | "update" | "delete" | "hide";
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  note: string | null;
+  createdAt: string;
+};
 
 // GET /api/parcels/:id
 export type ParcelDetail = {
