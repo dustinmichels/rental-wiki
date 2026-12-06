@@ -1,4 +1,4 @@
-import type { Area } from "./areas";
+import type { CensusArea, TownOutline } from "./areas";
 import type { Place } from "./types";
 
 type Row = Omit<Place, "pos"> & { lat: number; lng: number };
@@ -83,32 +83,37 @@ function load<J, T>(path: string, parse: (json: J) => T): Promise<T> {
 }
 
 // Calls onResults again as each town's file arrives, so the small towns don't wait for Boston.
+// Searches only `towns`, the selected area.
 export async function searchAddresses(
   q: string,
   limit: number,
+  towns: string[],
   onResults: (places: Place[]) => void,
 ): Promise<void> {
-  const towns = await load("index.json", (json: Town[]) => json);
+  const files = (await load("index.json", (json: Town[]) => json)).filter((t) =>
+    towns.includes(t.town),
+  );
   // Only text after a comma narrows by town: "8 Cambridge St" exists in several towns.
   const where = words(q.split(",").slice(1).join(" "));
-  const named = towns.filter((t) =>
+  const named = files.filter((t) =>
     words(t.places.join(" ")).some((p) => where.some((w) => p.startsWith(w))),
   );
   const found: Entry[][] = [];
   await Promise.all(
-    (named.length ? named : towns).map(async ({ town }, i) => {
+    (named.length ? named : files).map(async ({ town }, i) => {
       found[i] = await load(`${town}.json`, index);
       onResults(match(found.flat(), q, limit)); // flat() skips towns still loading
     }),
   );
 }
 
-// Every parcel in every town, for the map.
-export async function allPlaces(): Promise<Place[]> {
-  const towns = await load("index.json", (json: Town[]) => json);
-  return (await Promise.all(towns.map(({ town }) => load(`${town}.json`, index)))).flat();
-}
+// Every parcel in the given towns.
+export const places = async (towns: string[]): Promise<Place[]> =>
+  (await Promise.all(towns.map((t) => load(`${t}.json`, index)))).flat();
 
 // Census tracts or block groups around the towns, for the zoomed-out map.
 export const censusAreas = (level: "tracts" | "blockgroups") =>
-  load(`${level}.json`, (f: Area[]) => f);
+  load(`${level}.json`, (f: CensusArea[]) => f);
+
+// Each town's outline, for the border around the selected area.
+export const townOutlines = () => load("area.json", (f: TownOutline[]) => f);

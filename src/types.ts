@@ -13,7 +13,7 @@ export type Place = {
 // `mine`: this browser added it less than 24 hours ago, so it may change it freely or delete it.
 // Anyone may change the rest with a note. `edited`: it has changes in its history.
 export type Rent = { id: number; date: string; amount: number; mine: boolean; edited: boolean }; // date: "YYYY-MM-DD", dollars
-// house: the whole building (name ""). room: one bedroom with a shared bath inside unit `name`
+// house: the whole building (name ""). room: one bedroom rented on its own inside unit `name`
 // ("" = in a house), optional `room` label; its rent is already per person.
 // bedrooms are null for rooms and for units added before they were asked for; bathrooms are
 // optional.
@@ -24,6 +24,9 @@ export type Unit = {
   room: string;
   bedrooms: number | null; // 0 = studio
   bathrooms: number | null;
+  sqft: number | null; // rooms only, optional
+  sharedBath: boolean | null; // rooms only; null for rooms from before it was asked
+  sharedKitchen: boolean | null;
   mine: boolean;
   edited: boolean;
   rents: Rent[];

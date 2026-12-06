@@ -1,11 +1,44 @@
 import type { Feature, MultiPolygon, Polygon } from "geojson";
 import type { ParcelSummary } from "./types";
 
-// A census tract or block group from public/addresses/ (see scripts/addresses.sql).
-export type Area = Feature<
+// Towns with address files in public/addresses/, by the ids scripts/addresses.sql gives them.
+export const TOWNS = ["boston", "cambridge", "medford", "somerville"];
+export const townName = (t: string) => t[0]!.toUpperCase() + t.slice(1);
+
+// The areas the dropdown offers; only the selected one's data loads. The first is the default;
+// `id` names the others in the URL.
+export const AREAS = [
+  {
+    id: "camberville",
+    name: "Camberville + Medford",
+    towns: ["cambridge", "medford", "somerville"],
+  },
+  { id: "boston", name: "Boston", towns: ["boston"] },
+];
+
+type Bounds = { w: number; s: number; e: number; n: number };
+
+// A census tract or block group from public/addresses/ (see scripts/addresses.sql). `towns`: the
+// towns it overlaps.
+export type CensusArea = Feature<
   Polygon | MultiPolygon,
-  { id: string; name: string; w: number; s: number; e: number; n: number }
+  Bounds & { id: string; name: string; towns: string[] }
 >;
+
+// One town's outline, from public/addresses/area.json.
+export type TownOutline = Feature<Polygon | MultiPolygon, Bounds & { town: string }>;
+
+// [[w, s], [e, n]] around the given towns' outlines.
+export function bounds(
+  outlines: TownOutline[],
+  towns: string[],
+): [[number, number], [number, number]] {
+  const bs = outlines.filter((o) => towns.includes(o.properties.town)).map((o) => o.properties);
+  return [
+    [Math.min(...bs.map((b) => b.w)), Math.min(...bs.map((b) => b.s))],
+    [Math.max(...bs.map((b) => b.e)), Math.max(...bs.map((b) => b.n))],
+  ];
+}
 
 export const median = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b);
@@ -14,7 +47,7 @@ export const median = (xs: number[]) => {
 };
 
 // Even-odd ray casting over every ring, so points in holes are outside.
-function contains({ properties: b, geometry: g }: Area, x: number, y: number) {
+function contains({ properties: b, geometry: g }: CensusArea, x: number, y: number) {
   if (x < b.w || x > b.e || y < b.s || y > b.n) return false;
   const rings = g.type === "Polygon" ? g.coordinates : g.coordinates.flat();
   let inside = false;
@@ -32,7 +65,7 @@ const dollars = (n: number) => `$${n.toLocaleString("en-US")}`;
 
 // Each area with the median per-person rent of its units (`median`, absent without data), the
 // number of units it covers (`count`), and a tooltip `label`.
-export function medians(areas: Area[], parcels: ParcelSummary[]): Feature[] {
+export function medians(areas: CensusArea[], parcels: ParcelSummary[]): Feature[] {
   return areas.map((f) => {
     const rents = parcels.filter((p) => contains(f, p.lng, p.lat)).flatMap((p) => p.perPerson);
     const m = rents.length ? median(rents) : null;

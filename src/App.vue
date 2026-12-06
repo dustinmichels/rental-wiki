@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { Check, ChevronRight, Code, Download, Info, Mail, Plus } from "@lucide/vue";
-import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { allPlaces } from "./addresses";
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from "vue";
+import { places } from "./addresses";
 import { api } from "./api";
-import { median } from "./areas";
+import { AREAS, median, TOWNS, townName } from "./areas";
 import AddressSearch from "./components/AddressSearch.vue";
 import ManagerPanel from "./components/ManagerPanel.vue";
 import MapView from "./components/MapView.vue";
@@ -48,7 +48,19 @@ function contact() {
 }
 
 const pin = computed(() => place.value?.pos ?? null);
-const unitCount = computed(() => parcels.value.reduce((n, p) => n + p.units, 0));
+
+// Only the selected area's addresses load. Boston is in the URL (?area=boston).
+const area = shallowRef(urlState().area); // shallow: compared by identity with AREAS entries
+const areaParcels = computed(() =>
+  parcels.value.filter((p) => area.value.towns.some((t) => p.label.endsWith(`, ${townName(t)}`))),
+);
+const unitCount = computed(() => areaParcels.value.reduce((n, p) => n + p.units, 0));
+// Fetch and index the area's address files while idle so the first search doesn't wait on them.
+const preload = () => {
+  const idle = window.requestIdleCallback ?? setTimeout; // Safari lacks requestIdleCallback
+  idle(() => places(area.value.towns).catch(() => {}));
+};
+watch(area, preload);
 
 // Median per-person rent per city for the selected and previous year; `pct` scales the bars to
 // the highest.
@@ -57,7 +69,7 @@ const cities = computed(() => {
     const rents = rows.filter((p) => p.label.endsWith(`, ${city}`)).flatMap((p) => p.perPerson);
     return { count: rents.length, median: rents.length ? median(rents) : 0 };
   };
-  const rows = ["Somerville", "Cambridge", "Medford", "Boston"].map((city) => ({
+  const rows = area.value.towns.map(townName).map((city) => ({
     city,
     years: [
       { year: year.value, ...stats(parcels.value, city) },
@@ -93,7 +105,15 @@ function openPlace(p: Place) {
 }
 
 async function openParcel(id: string) {
-  const p = (await allPlaces()).find((p) => p.id === id);
+  let p = (await places(area.value.towns)).find((p) => p.id === id);
+  // A shared link may point into the other area (so Boston loads only for a Boston building):
+  // switch to it.
+  for (const a of p ? [] : AREAS.filter((a) => a !== area.value)) {
+    p = (await places(a.towns)).find((p) => p.id === id);
+    if (!p) continue;
+    area.value = a; // same tick as openPlace: one history entry, and the map skips framing the area
+    break;
+  }
   if (p) openPlace(p);
 }
 
@@ -128,21 +148,23 @@ async function addData() {
   document.getElementById("address-search")?.focus();
 }
 
-// The open building, company, page or list lives in the URL (?parcel=…, ?manager=…, ?about,
-// ?list=…) so it can be shared and back/forward work.
-const urlState = () => {
+// The area (unless the default), and the open building, company, page or list live in the URL
+// (?area=…, ?parcel=…, ?manager=…, ?about, ?list=…) so they can be shared and back/forward work.
+function urlState() {
   const q = new URLSearchParams(location.search);
   const list = q.get("list");
   return {
+    area: AREAS.find((a) => a.id === q.get("area")) ?? AREAS[0]!,
     parcel: q.get("parcel"),
     manager: Number(q.get("manager")) || null,
     about: q.has("about"),
     list: list === "units" || list === "managers" ? (list as "units" | "managers") : null,
   };
-};
+}
 
 function openFromUrl() {
-  const { parcel, manager, about, list } = urlState();
+  const { area: a, parcel, manager, about, list } = urlState();
+  area.value = a;
   if (parcel) openParcel(parcel);
   else if (manager) openManager(manager);
   else if (about) openAbout();
@@ -150,22 +172,35 @@ function openFromUrl() {
   else home();
 }
 
-watch([() => place.value?.id ?? null, managerId, about, list], ([parcel, manager, about, list]) => {
-  const now = urlState();
-  if (parcel === now.parcel && manager === now.manager && about === now.about && list === now.list)
-    return;
-  const url = new URL(location.href);
-  url.search = parcel
-    ? `?parcel=${parcel}`
-    : manager
-      ? `?manager=${manager}`
-      : about
-        ? "?about"
-        : list
-          ? `?list=${list}`
-          : "";
-  history.pushState(null, "", url);
-});
+watch(
+  [area, () => place.value?.id ?? null, managerId, about, list],
+  ([area, parcel, manager, about, list]) => {
+    const now = urlState();
+    if (
+      area === now.area &&
+      parcel === now.parcel &&
+      manager === now.manager &&
+      about === now.about &&
+      list === now.list
+    )
+      return;
+    const page = parcel
+      ? `parcel=${parcel}`
+      : manager
+        ? `manager=${manager}`
+        : about
+          ? "about"
+          : list
+            ? `list=${list}`
+            : "";
+    const q = [area === AREAS[0] ? "" : `area=${area.id}`, page].filter(Boolean).join("&");
+    const url = new URL(location.href);
+    url.search = q && `?${q}`;
+    // A building link that only gained its area replaces the entry, so Back doesn't reopen it.
+    if (parcel && parcel === now.parcel) history.replaceState(null, "", url);
+    else history.pushState(null, "", url);
+  },
+);
 
 // Esc clears the selection, unless the key belongs to a form field (e.g. closing search suggestions).
 function onKey(e: KeyboardEvent) {
@@ -181,9 +216,7 @@ onMounted(() => {
   openFromUrl();
   loadParcels();
   loadManagers();
-  // Fetch and index the address files while idle so the first search doesn't wait on them.
-  const idle = window.requestIdleCallback ?? setTimeout; // Safari lacks requestIdleCallback
-  idle(() => allPlaces().catch(() => {}));
+  preload();
 });
 </script>
 
@@ -212,7 +245,7 @@ onMounted(() => {
       <p class="hidden text-center text-sm leading-tight text-balance md:block">
         <span class="text-stone-500">
           Anonymously share what you pay in rent, to build transparency and tenant power.
-          <em>Currently serving Somerville, Cambridge, Medford, and Boston, MA.</em>
+          <em>Currently serving the Boston area.</em>
         </span>
       </p>
       <div class="ml-auto flex items-center justify-self-end">
@@ -253,13 +286,15 @@ onMounted(() => {
         class="order-2 flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-stone-200 bg-white p-4 md:order-1 md:w-120 md:flex-none md:border-t-0 md:border-r"
       >
         <div class="mb-3 flex items-center justify-between gap-3">
-          <label class="flex items-center gap-2 text-sm font-medium text-stone-700">
-            Year
-            <select v-model="year" class="field w-auto">
+          <div class="flex items-center gap-2">
+            <select v-model="area" aria-label="Area" class="field w-auto" @change="home">
+              <option v-for="a in AREAS" :key="a.name" :value="a">{{ a.name }}</option>
+            </select>
+            <select v-model="year" aria-label="Year" class="field w-auto">
               <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
             </select>
-          </label>
-          <button type="button" class="btn" @click="addData">
+          </div>
+          <button type="button" class="btn shrink-0" @click="addData">
             <Plus class="size-4" aria-hidden="true" />
             Add data
           </button>
@@ -379,7 +414,7 @@ onMounted(() => {
             {{ unitCount }} {{ unitCount === 1 ? "unit" : "units" }} listed for {{ year }}
           </h2>
           <ul class="flex flex-col">
-            <li v-for="p in parcels" :key="p.id">
+            <li v-for="p in areaParcels" :key="p.id">
               <button
                 type="button"
                 class="flex w-full justify-between gap-3 rounded-lg px-3 py-1.5 text-left hover:bg-stone-50 hover:text-teal-800"
@@ -420,7 +455,7 @@ onMounted(() => {
             <p class="text-sm text-stone-500">
               Search an address, or zoom in and click any dot on the map. No account needed.
             </p>
-            <AddressSearch @pick="openPlace" />
+            <AddressSearch :towns="area.towns" @pick="openPlace" />
           </section>
           <nav class="flex flex-col">
             <button
@@ -478,7 +513,8 @@ onMounted(() => {
       <MapView
         ref="mapView"
         class="order-1 h-[45dvh] md:order-2 md:h-auto md:flex-1"
-        :parcels
+        :parcels="areaParcels"
+        :towns="area.towns"
         :pin
         @select="openParcel"
       />

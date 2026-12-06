@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { searchAddresses } from "../addresses";
+import { TOWNS } from "../areas";
 import type { Place } from "../types";
 
 // Serve the generated files from public/addresses/ and record which ones were requested.
@@ -12,9 +13,9 @@ globalThis.fetch = (async (url: string) => {
 }) as typeof fetch;
 beforeEach(() => (requested = []));
 
-async function labels(q: string) {
+async function labels(q: string, towns = TOWNS) {
   let found: string[] = [];
-  await searchAddresses(q, 5, (places) => (found = places.map((p) => p.label)));
+  await searchAddresses(q, 5, towns, (places) => (found = places.map((p) => p.label)));
   return found;
 }
 
@@ -22,6 +23,11 @@ async function labels(q: string) {
 test("a town after the comma limits the search to that town", async () => {
   expect((await labels("30 medford st, medf"))[0]).toBe("30 Medford St, Medford");
   expect(requested.filter((f) => f !== "index.json")).toEqual(["medford.json"]);
+});
+
+test("only the selected area's towns are searched", async () => {
+  expect(await labels("30 medford st", ["somerville"])).toEqual(["30 Medford St, Somerville"]);
+  expect(requested).toEqual(["somerville.json"]);
 });
 
 test("a Boston neighborhood after the comma searches only Boston", async () => {
@@ -42,7 +48,7 @@ test("a number inside a range matches the building", async () => {
 
 test("finds a door number the assessor leaves out, on its building's parcel", async () => {
   let found: Place[] = [];
-  await searchAddresses("76 dane st, somerville", 1, (places) => (found = places));
+  await searchAddresses("76 dane st, somerville", 1, TOWNS, (places) => (found = places));
   expect(found[0]).toMatchObject({ label: "76 Dane St, Somerville", id: "F_763185_2963479" });
 });
 
@@ -67,6 +73,6 @@ test("a town name before the comma is a street, so every town is searched", asyn
 
 test("results carry the parcel id and the assessor's units", async () => {
   let found: Place[] = [];
-  await searchAddresses("57 hurley st, cambridge", 1, (places) => (found = places));
+  await searchAddresses("57 hurley st, cambridge", 1, TOWNS, (places) => (found = places));
   expect(found[0]).toMatchObject({ id: "F_769812_2959513", units: ["1", "2", "3"], count: 3 });
 });

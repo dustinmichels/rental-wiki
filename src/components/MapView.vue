@@ -10,8 +10,8 @@ import {
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Layers, LoaderCircle } from "@lucide/vue";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { censusAreas } from "../addresses";
-import { medians } from "../areas";
+import { censusAreas, townOutlines } from "../addresses";
+import { bounds, medians } from "../areas";
 import type { LatLng, ParcelSummary } from "../types";
 
 // The worker is loaded relative to the library file by default, which breaks once Vite bundles it.
@@ -33,7 +33,8 @@ const LAYERS = ["all-parcels", ...AREAS.map((a) => `${a.id}-fill`)];
 const BASEMAPS = ["positron", "liberty", "bright", "dark", "fiord"];
 const styleUrl = (name: string) => `https://tiles.openfreemap.org/styles/${name}`;
 
-const props = defineProps<{ parcels: ParcelSummary[]; pin: LatLng | null }>();
+// `towns`: the selected area; the map shows only their parcels, census areas and border.
+const props = defineProps<{ parcels: ParcelSummary[]; pin: LatLng | null; towns: string[] }>();
 const emit = defineEmits<{ select: [id: string] }>();
 
 const el = ref<HTMLElement>();
@@ -65,18 +66,42 @@ function drawParcels() {
     "rgba(94, 234, 212, 0.35)",
     "rgba(120, 113, 108, 0.3)",
   ]);
+  for (const id of ["all-parcels", "parcel-outlines"])
+    map.setFilter(id, ["in", ["get", "town"], ["literal", props.towns]]);
 }
 
-// Recomputed from props.parcels on every change, so new rents show up right away.
+// Recomputed on every change of rents or area, so new rents show up right away.
 async function drawAreas() {
-  const levels = await Promise.all(AREAS.map((a) => censusAreas(a.id))).catch(() => null);
-  if (!levels || !ready) return; // a basemap switch redraws once the new style loads
+  const data = await Promise.all([
+    townOutlines(),
+    Promise.all(AREAS.map((a) => censusAreas(a.id))),
+  ]).catch(() => null);
+  if (!data || !ready) return; // a basemap switch redraws once the new style loads
+  const [outlines, levels] = data;
+  const { towns } = props;
   AREAS.forEach((a, i) =>
     (map.getSource(a.id) as GeoJSONSource).setData({
       type: "FeatureCollection",
-      features: medians(levels[i]!, props.parcels),
+      features: medians(
+        levels[i]!.filter((f) => f.properties.towns.some((t) => towns.includes(t))),
+        props.parcels,
+      ),
     }),
   );
+  (map.getSource("area") as GeoJSONSource).setData({
+    type: "FeatureCollection",
+    features: outlines.filter((o) => towns.includes(o.properties.town)),
+  });
+}
+
+// Frames the selected area; the header logo comes back here too. A later show() wins, even if
+// area.json is still loading.
+let moves = 0;
+async function fit(animate = true) {
+  const move = ++moves;
+  const outlines = await townOutlines().catch(() => null);
+  if (outlines && move === moves)
+    map.fitBounds(bounds(outlines, props.towns), { padding: 20, animate });
 }
 
 // Our sources and layers; a new basemap style drops them, so this runs on every style load.
@@ -164,8 +189,8 @@ function addOverlay() {
       paint: { "text-color": "#1c1917", "text-halo-color": "#fff", "text-halo-width": 1.5 },
     });
   }
-  // Border around the towns: a soft halo under a dashed line.
-  map.addSource("area", { type: "geojson", data: `${assets}area.json` });
+  // Border around the selected towns: a soft halo under a dashed line.
+  map.addSource("area", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
   map.addLayer({
     id: "area-halo",
     type: "line",
@@ -188,7 +213,7 @@ function drawPin() {
   else pinMarker.remove();
 }
 
-// Initial view: Cambridge, Somerville, Medford and Boston, MA; the header logo flies back here.
+// Rough first view, until area.json arrives for fit().
 const HOME = { center: [-71.08, 42.34] as [number, number], zoom: 11.5 };
 
 onMounted(() => {
@@ -234,11 +259,19 @@ onMounted(() => {
   });
 
   drawPin();
+  fit(false);
 });
 
 onBeforeUnmount(() => map.remove());
 
 watch(() => props.parcels, drawParcels);
+watch(
+  () => props.towns,
+  () => {
+    drawParcels();
+    if (!props.pin) fit(); // a link into the other area flies to its building instead
+  },
+);
 watch(() => props.pin, drawPin);
 watch(basemap, (name) => {
   ready = false;
@@ -248,11 +281,10 @@ watch(basemap, (name) => {
 
 defineExpose({
   show(pos: LatLng, zoom = Math.max(map.getZoom(), 17)) {
+    moves++;
     map.flyTo({ center: [pos.lng, pos.lat], zoom });
   },
-  reset() {
-    map.flyTo(HOME);
-  },
+  reset: fit,
 });
 </script>
 

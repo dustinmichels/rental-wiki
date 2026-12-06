@@ -42,17 +42,43 @@ const unitName = (v: unknown) =>
   str(v ?? "", 30)?.replace(/^(unit|apt\.?|apartment|#)\s*/i, "") ?? null;
 
 type Kind = (typeof units.$inferSelect)["kind"];
-type UnitFields = { name: string; room: string; bedrooms: number | null; bathrooms: number | null };
+type UnitFields = {
+  name: string;
+  room: string;
+  bedrooms: number | null;
+  bathrooms: number | null;
+  sqft: number | null;
+  sharedBath: boolean | null;
+  sharedKitchen: boolean | null;
+};
 // A unit's editable fields, validated for its kind; a string is the error to show. Houses and
-// units need a bedroom count (units also a number); a room is one bedroom with a shared bath, so
-// its size isn't asked and stays null.
+// units need a bedroom count (units also a number); a room is one bedroom, so its bedrooms and
+// baths stay null; instead it has a floor area and whether its bath and kitchen are shared.
 function unitFields(kind: Kind, b: Record<string, unknown>): UnitFields | string {
   const name = kind === "house" ? "" : unitName(b.name);
   if (name == null) return "Unit number must be at most 30 characters";
   if (kind === "unit" && !name) return "Unit number is required";
   const room = kind === "room" ? str(b.room ?? "", 30) : "";
   if (room == null) return "Room must be at most 30 characters";
-  if (kind === "room") return { name, room, bedrooms: null, bathrooms: null };
+  if (kind === "room") {
+    const { sqft, sharedBath, sharedKitchen } = b;
+    if (
+      sqft != null &&
+      (!Number.isInteger(sqft) || (sqft as number) < 1 || (sqft as number) > 2000)
+    )
+      return "Room size must be a whole number of square feet, up to 2000";
+    if (typeof sharedBath !== "boolean" || typeof sharedKitchen !== "boolean")
+      return "Say whether the bathroom and kitchen are shared";
+    return {
+      name,
+      room,
+      bedrooms: null,
+      bathrooms: null,
+      sqft: (sqft as number | null) ?? null,
+      sharedBath,
+      sharedKitchen,
+    };
+  }
   const { bedrooms, bathrooms: baths } = b;
   if (!Number.isInteger(bedrooms) || (bedrooms as number) < 0 || (bedrooms as number) > 20)
     return "Bedrooms must be a whole number from 0 (studio) to 20";
@@ -61,7 +87,15 @@ function unitFields(kind: Kind, b: Record<string, unknown>): UnitFields | string
     (typeof baths !== "number" || !Number.isInteger(baths * 2) || baths < 0 || baths > 20)
   )
     return "Bathrooms must be a number from 0 to 20, in halves (e.g. 1.5)";
-  return { name, room, bedrooms: bedrooms as number, bathrooms: (baths as number | null) ?? null };
+  return {
+    name,
+    room,
+    bedrooms: bedrooms as number,
+    bathrooms: (baths as number | null) ?? null,
+    sqft: null,
+    sharedBath: null,
+    sharedKitchen: null,
+  };
 }
 const taken = (f: UnitFields) =>
   `${f.room ? `Room ${f.room}` : f.name ? `Unit ${f.name}` : "The whole house"} already exists`;
@@ -173,6 +207,9 @@ async function detail(db: Db, id: string, owner: string | null) {
       room: u.room,
       bedrooms: u.bedrooms,
       bathrooms: u.bathrooms,
+      sqft: u.sqft,
+      sharedBath: u.sharedBath,
+      sharedKitchen: u.sharedKitchen,
       mine: mine(u, owner),
       edited: Boolean(u.edited),
       rents: rentRows
@@ -279,6 +316,9 @@ app.get("/export/:format{csv|geojson}", async (c) => {
       room: units.room,
       bedrooms: units.bedrooms,
       bathrooms: units.bathrooms,
+      sqft: units.sqft,
+      shared_bath: units.sharedBath,
+      shared_kitchen: units.sharedKitchen,
       date: rents.date,
       rent: rents.amount,
     })
@@ -351,7 +391,15 @@ app.post("/parcels/:id/units", async (c) => {
   if (!kind) return bad("Pick house, unit or room");
   const f = unitFields(kind, b);
   if (typeof f === "string") return bad(f);
-  const values = { kind, bedrooms: f.bedrooms, bathrooms: f.bathrooms, owner };
+  const values = {
+    kind,
+    bedrooms: f.bedrooms,
+    bathrooms: f.bathrooms,
+    sqft: f.sqft,
+    sharedBath: f.sharedBath,
+    sharedKitchen: f.sharedKitchen,
+    owner,
+  };
   const err = await ensureParcel(db, id, b);
   if (err) return bad(err);
   const [row] = await db
@@ -416,10 +464,19 @@ app.patch("/units/:id", async (c) => {
       );
     if (other) return bad(taken(f));
   }
-  const { name, room, bedrooms, bathrooms } = unit;
+  const { name, room, bedrooms, bathrooms, sqft, sharedBath, sharedKitchen } = unit;
   await db.batch([
     db.update(units).set(f).where(eq(units.id, id)),
-    log(db, await ipOf(c), "unit", id, "update", { name, room, bedrooms, bathrooms }, f, note),
+    log(
+      db,
+      await ipOf(c),
+      "unit",
+      id,
+      "update",
+      { name, room, bedrooms, bathrooms, sqft, sharedBath, sharedKitchen },
+      f,
+      note,
+    ),
   ]);
   return c.json(await detail(db, unit.parcelId, await ownerOf(c)));
 });

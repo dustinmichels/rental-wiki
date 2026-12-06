@@ -106,9 +106,10 @@ COPY (SELECT * EXCLUDE town FROM out WHERE town = 'boston')
 TO 'public/addresses/boston.json' (FORMAT json, ARRAY true);
 
 -- Parcel outlines for the map, all towns in one newline-delimited GeoJSON file that tippecanoe
--- cuts into public/addresses/parcels/ (see package.json). Each feature has the `id` (LOC_ID) and
--- the `label` (its first address) shown on hover. Only parcels with an address, so every outline
--- opens a building. Simplified to 0.3 m and rounded to ~0.1 m.
+-- cuts into public/addresses/parcels/ (see package.json). Each feature has the `id` (LOC_ID), the
+-- `label` (its first address) shown on hover, and its `town`, which the map filters on. Only
+-- parcels with an address, so every outline opens a building. Simplified to 0.3 m and rounded to
+-- ~0.1 m.
 CREATE TEMP TABLE shapes AS
 SELECT LOC_ID, geom
 FROM st_read('/vsizip/data/L3_SHP_M049_CAMBRIDGE.zip/L3_SHP_M049_Cambridge/M049TaxPar_CY26_FY27.shp')
@@ -123,44 +124,48 @@ SELECT LOC_ID, geom
 FROM st_read('/vsizip/data/L3_SHP_M035_BOSTON.zip/L3_SHP_M035_Boston/M035TaxPar_CY22_FY23.shp');
 
 COPY (
-SELECT 'Feature' AS type, {id: LOC_ID, label: l.label} AS properties,
+SELECT 'Feature' AS type, {id: LOC_ID, label: l.label, town: l.town} AS properties,
   ST_AsGeoJSON(ST_ReducePrecision(ST_Transform(ST_SimplifyPreserveTopology(geom, 0.3),
     'EPSG:26986', 'EPSG:4326', always_xy := true), 0.000001))::JSON AS geometry
 FROM shapes
-JOIN (SELECT LOC_ID, arg_min(label, (alias, label)) AS label FROM addresses GROUP BY LOC_ID) l
+JOIN (SELECT LOC_ID, arg_min(label, (alias, label)) AS label, any_value(town) AS town
+  FROM addresses GROUP BY LOC_ID) l
   USING (LOC_ID)
 ) TO 'data/parcels.geojson' (FORMAT json);
 
 -- Census 2020 tracts and block groups touching the towns, for the zoomed-out map, where
 -- they show the median rent of the buildings inside them (computed in the browser, src/areas.ts).
 -- From MassGIS (data/CENSUS2020_BLK_BG_TRCT.zip, see README). Block groups and tracts have no town
--- column, so pick the ones holding a block in one of the towns. A block group's id starts with its
--- tract's id. Each file is a JSON array of GeoJSON features with `id` (GEOID20), `name`, and the
--- bounding box (`w`, `s`, `e`, `n`) the map zooms to on click.
+-- column, so pick the ones holding a block in one of the towns, and list those towns (`towns`,
+-- e.g. ["cambridge", "somerville"]) so the map shows only the selected area's. A block group's id
+-- starts with its tract's id. Each file is a JSON array of GeoJSON features with `id` (GEOID20),
+-- `name`, `towns`, and the bounding box (`w`, `s`, `e`, `n`) the map zooms to on click.
 CREATE TEMP TABLE census_blocks AS
-SELECT DISTINCT BLKGRP20, TRACT20
+SELECT DISTINCT BLKGRP20, TRACT20, lower(TOWN) AS town
 FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020BLOCKS_POLY.dbf')
 WHERE TOWN IN ('BOSTON', 'CAMBRIDGE', 'MEDFORD', 'SOMERVILLE');
 
 CREATE TEMP TABLE tracts AS
-SELECT GEOID20 AS id, 'Tract ' || NAME20 AS name, geom
+SELECT GEOID20 AS id, 'Tract ' || NAME20 AS name, c.towns, geom
 FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020TRACTS_POLY.shp')
-WHERE GEOID20 IN (SELECT TRACT20 FROM census_blocks);
+JOIN (SELECT TRACT20, list(DISTINCT town ORDER BY town) AS towns FROM census_blocks GROUP BY ALL) c
+  ON c.TRACT20 = GEOID20;
 
 CREATE TEMP TABLE blockgroups AS
-SELECT b.GEOID20 AS id, 'Block Group ' || b.BLKGRPCE20 || ', ' || t.name AS name, b.geom
+SELECT b.GEOID20 AS id, 'Block Group ' || b.BLKGRPCE20 || ', ' || t.name AS name, c.towns, b.geom
 FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020BLOCKGROUPS_POLY.shp') b
 JOIN tracts t ON t.id = b.TRACT20
-WHERE b.GEOID20 IN (SELECT BLKGRP20 FROM census_blocks);
+JOIN (SELECT BLKGRP20, list(DISTINCT town ORDER BY town) AS towns FROM census_blocks GROUP BY ALL) c
+  ON c.BLKGRP20 = b.GEOID20;
 
 -- Simplified to 2 m and rounded to ~1 m.
 CREATE TEMP MACRO area_features(tbl) AS TABLE
 SELECT 'Feature' AS type,
-  {id: id, name: name, w: round(ST_XMin(g), 5), s: round(ST_YMin(g), 5),
+  {id: id, name: name, towns: towns, w: round(ST_XMin(g), 5), s: round(ST_YMin(g), 5),
    e: round(ST_XMax(g), 5), n: round(ST_YMax(g), 5)} AS properties,
   ST_AsGeoJSON(g)::JSON AS geometry
 FROM (
-  SELECT id, name, ST_ReducePrecision(ST_Transform(ST_SimplifyPreserveTopology(geom, 2),
+  SELECT id, name, towns, ST_ReducePrecision(ST_Transform(ST_SimplifyPreserveTopology(geom, 2),
     'EPSG:26986', 'EPSG:4326', always_xy := true), 0.00001) AS g
   FROM query_table(tbl)
 )
@@ -170,12 +175,21 @@ COPY (FROM area_features('tracts')) TO 'public/addresses/tracts.json' (FORMAT js
 COPY (FROM area_features('blockgroups'))
 TO 'public/addresses/blockgroups.json' (FORMAT json, ARRAY true);
 
--- Outline of the towns together (area.json, one GeoJSON Feature), drawn as a border
--- around the working area. The union of their census blocks, simplified to 5 m.
+-- Outline of each town (area.json, a JSON array of GeoJSON Features with `town` and its bounding
+-- box), drawn as a border around the selected area, which the map also fits to. The union of the
+-- town's census blocks, simplified to 5 m.
 COPY (
-SELECT 'Feature' AS type, {name: 'area'} AS properties,
-  ST_AsGeoJSON(ST_ReducePrecision(ST_Transform(ST_SimplifyPreserveTopology(ST_Union_Agg(geom), 5),
-    'EPSG:26986', 'EPSG:4326', always_xy := true), 0.00001))::JSON AS geometry
-FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020BLOCKS_POLY.shp')
-WHERE TOWN IN ('BOSTON', 'CAMBRIDGE', 'MEDFORD', 'SOMERVILLE')
-) TO 'public/addresses/area.json' (FORMAT json);
+SELECT 'Feature' AS type,
+  {town: town, w: round(ST_XMin(g), 5), s: round(ST_YMin(g), 5),
+   e: round(ST_XMax(g), 5), n: round(ST_YMax(g), 5)} AS properties,
+  ST_AsGeoJSON(g)::JSON AS geometry
+FROM (
+  SELECT lower(TOWN) AS town,
+    ST_ReducePrecision(ST_Transform(ST_SimplifyPreserveTopology(ST_Union_Agg(geom), 5),
+      'EPSG:26986', 'EPSG:4326', always_xy := true), 0.00001) AS g
+  FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020BLOCKS_POLY.shp')
+  WHERE TOWN IN ('BOSTON', 'CAMBRIDGE', 'MEDFORD', 'SOMERVILLE')
+  GROUP BY TOWN
+)
+ORDER BY town
+) TO 'public/addresses/area.json' (FORMAT json, ARRAY true);

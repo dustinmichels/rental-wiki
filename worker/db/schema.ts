@@ -49,8 +49,8 @@ export const units = sqliteTable(
     parcelId: text()
       .notNull()
       .references(() => parcels.id),
-    // house: the whole building (name ""). unit: an apartment. room: one bedroom with a shared
-    // bath rented on its own, inside unit `name` ("" = in a house); its rent is per person.
+    // house: the whole building (name ""). unit: an apartment. room: one bedroom rented on its
+    // own, inside unit `name` ("" = in a house); its rent is per person.
     kind: text({ enum: ["house", "unit", "room"] })
       .notNull()
       .default("unit"),
@@ -59,6 +59,10 @@ export const units = sqliteTable(
     // Asked for houses and units only; null for rooms and for rows from before they were asked.
     bedrooms: integer(), // 0 = studio
     bathrooms: real(), // optional; halves allowed, e.g. 1.5
+    sqft: integer(), // optional room size in square feet, rooms only
+    // Rooms only. Rooms from before these were asked had a shared bath; their kitchen is unknown.
+    sharedBath: integer({ mode: "boolean" }),
+    sharedKitchen: integer({ mode: "boolean" }),
     // SHA-256 of the creator's browser token (src/api.ts); they may change without a note, or
     // delete, the row for 24 hours. Null for rows from before tokens.
     owner: text(),

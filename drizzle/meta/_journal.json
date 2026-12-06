@@ -50,6 +50,20 @@
       "when": 1796521643246,
       "tag": "0006_old_stephen_strange",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796535212171,
+      "tag": "0007_far_red_shift",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796535702960,
+      "tag": "0008_luxuriant_menace",
+      "breakpoints": true
     }
   ]
 }

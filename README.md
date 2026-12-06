@@ -32,6 +32,9 @@ Worker via `@cloudflare/vite-plugin`:
   rent divided by its bedrooms, studio = 1) of the units inside them, recomputed in the browser
   whenever rents change. Parcel outlines show from zoom 15; buildings with data get a light fill.
   Address search uses the local assessor data only (see [Address data](#address-data)).
+  An **Area** dropdown (Camberville + Medford, the default, or Boston, kept in the URL as
+  `?area=boston`) picks which towns the map, search, unit list and charts cover; only that area's
+  address files load, so Boston's 15 MB file loads only in the Boston area.
 
 Config lives in `wrangler.jsonc`. Everything fits Cloudflare's free plans.
 
@@ -82,13 +85,14 @@ After editing `wrangler.jsonc`, run `bun run types` to regenerate `worker-config
 `public/addresses/` (committed) lists every assessed address in Boston, Cambridge, Medford and
 Somerville: its label, parcel id (`LOC_ID`, also the building's id in the database), a point inside
 the parcel, the building style, and the assessor's unit count and unit numbers when known. One JSON
-file per town and `index.json`; search loads a town's address file on first use. Boston labels end
-with the neighborhood ("…, Dorchester, Boston"). `parcels/{z}/{x}/{y}.pbf` holds the parcel
-outlines as uncompressed vector tiles at zoom 15 only (layer `parcels`, properties `id` and
-`label`); the map fetches just the tiles in view. Plain tile files rather than one PMTiles file:
-Workers static assets ignore HTTP `Range` requests. `tracts.json` and `blockgroups.json` hold the
-2020 Census tracts and block groups that touch the towns (GeoJSON features with `id` = `GEOID20`,
-`name`, and a bounding box).
+file per town and `index.json`; search loads a town of the selected area on first use. Boston
+labels end with the neighborhood ("…, Dorchester, Boston"). `parcels/{z}/{x}/{y}.pbf` holds the
+parcel outlines as uncompressed vector tiles at zoom 15 only (layer `parcels`, properties `id`,
+`label` and `town`); the map fetches just the tiles in view. Plain tile files rather than one
+PMTiles file: Workers static assets ignore HTTP `Range` requests. `tracts.json` and
+`blockgroups.json` hold the 2020 Census tracts and block groups that touch the towns (GeoJSON
+features with `id` = `GEOID20`, `name`, the `towns` they overlap, and a bounding box).
+`area.json` holds each town's outline and bounding box, for the area border and framing.
 
 It is built from MassGIS data, which is not committed (`data/` is gitignored):
 

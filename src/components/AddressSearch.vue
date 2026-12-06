@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { searchAddresses } from "../addresses";
 import type { Place } from "../types";
 
+const props = defineProps<{ towns: string[] }>(); // the selected area
 const emit = defineEmits<{ pick: [place: Place] }>();
 
 const address = ref("");
@@ -26,11 +27,13 @@ function suggest() {
   if (q.length < 3) return;
   const mine = query;
   timer = setTimeout(() => {
-    searchAddresses(q, 6, (found) => {
+    searchAddresses(q, 6, props.towns, (found) => {
       if (mine === query) suggestions.value = found;
     }).catch(() => (error.value = "Could not load addresses. Try again."));
   }, 200);
 }
+
+watch(() => props.towns, closeSuggestions); // they may be outside the new area
 
 function move(step: number) {
   active.value = Math.max(-1, Math.min(suggestions.value.length - 1, active.value + step));
@@ -48,7 +51,7 @@ async function find() {
   const q = address.value.trim();
   if (!q) return;
   let found: Place[] = [];
-  await searchAddresses(q, 1, (f) => (found = f)).catch(() => {});
+  await searchAddresses(q, 1, props.towns, (f) => (found = f)).catch(() => {});
   if (found[0]) pick(found[0]);
   else error.value = "No building found. Start with the house number, e.g. 123 Main St.";
 }

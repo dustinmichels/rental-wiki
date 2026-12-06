@@ -1,0 +1,4 @@
+# Cloudflare static asset headers. Address data and parcel tiles only change when
+# `bun run addresses` is rerun and deployed, so browsers may reuse them for a day without asking.
+/addresses/*
+  Cache-Control: public, max-age=86400

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { type Area, medians } from "../areas";
+import { type CensusArea, medians } from "../areas";
 
 // A 10x10 square with a 2x2 hole in the middle.
-const square: Area = {
+const square: CensusArea = {
   type: "Feature",
-  properties: { id: "a", name: "Tract 1", w: 0, s: 0, e: 10, n: 10 },
+  properties: { id: "a", name: "Tract 1", towns: [], w: 0, s: 0, e: 10, n: 10 },
   geometry: {
     type: "Polygon",
     coordinates: [

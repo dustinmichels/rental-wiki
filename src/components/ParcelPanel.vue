@@ -14,12 +14,15 @@ const emit = defineEmits<{ changed: []; managersChanged: []; openManager: [id: n
 const detail = ref<ParcelDetail | null>(null);
 const loadError = ref("");
 const editingManager = ref(false);
-// house: the whole building, no unit name. room: one bedroom with a shared bath, so no size.
+// house: the whole building, no unit name. room: one bedroom, so no beds/baths.
 const kind = ref<"house" | "unit" | "room">("unit");
 const unitName = ref("");
 const roomName = ref("");
 const bedrooms = ref<number | "">("");
 const bathrooms = ref<number | "">("");
+const sqft = ref<number | "">("");
+const sharedBath = ref(true);
+const sharedKitchen = ref(true);
 const unitError = ref("");
 const busy = ref(false);
 
@@ -47,6 +50,20 @@ const unitTitle = (u: Unit) => {
     .filter(Boolean)
     .join(", ");
 };
+// Size, layout and rent per person, for the card heading.
+const shared = (v: boolean | null, what: string) =>
+  v !== null && `${v ? "shared" : "private"} ${what}`;
+const facts = (u: Unit) =>
+  [
+    u.kind !== "room" && u.bedrooms !== null && (u.bedrooms ? `${u.bedrooms} bed` : "Studio"),
+    u.kind !== "room" && u.bedrooms !== null && u.bathrooms !== null && `${u.bathrooms} bath`,
+    u.sqft !== null && `${u.sqft} sq ft`,
+    shared(u.sharedBath, "bath"),
+    shared(u.sharedKitchen, "kitchen"),
+    u.rents.length && `$${perPerson(u).toLocaleString("en-US")}/person`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
 watch(
   () => props.place.id,
@@ -80,12 +97,16 @@ async function addUnit() {
         room: roomName.value,
         bedrooms: bedrooms.value,
         bathrooms: bathrooms.value === "" ? null : bathrooms.value,
+        sqft: kind.value === "room" && sqft.value !== "" ? sqft.value : null,
+        sharedBath: sharedBath.value,
+        sharedKitchen: sharedKitchen.value,
       }),
     );
     unitName.value = "";
     roomName.value = "";
     bedrooms.value = "";
     bathrooms.value = "";
+    sqft.value = "";
   } catch (e) {
     unitError.value = errorText(e);
   } finally {
@@ -110,6 +131,9 @@ const edit = ref({
   room: "",
   bedrooms: "" as number | "",
   bathrooms: "" as number | "",
+  sqft: "" as number | "",
+  sharedBath: true,
+  sharedKitchen: true,
   note: "",
 });
 const editError = ref("");
@@ -123,6 +147,9 @@ function startEdit(u: Unit) {
     room: u.room,
     bedrooms: u.bedrooms ?? "",
     bathrooms: u.bathrooms ?? "",
+    sqft: u.sqft ?? "",
+    sharedBath: u.sharedBath ?? true,
+    sharedKitchen: u.sharedKitchen ?? true,
     note: "",
   };
 }
@@ -131,11 +158,12 @@ async function saveUnit() {
   editError.value = "";
   busy.value = true;
   try {
-    const { bathrooms, ...rest } = edit.value;
+    const { bathrooms, sqft, ...rest } = edit.value;
     update(
       await api<ParcelDetail>(`units/${editing.value!.id}`, "PATCH", {
         ...rest,
         bathrooms: bathrooms === "" ? null : bathrooms,
+        sqft: sqft === "" ? null : sqft,
       }),
     );
     editing.value = null;
@@ -217,18 +245,8 @@ async function saveUnit() {
           <div class="mb-2 flex items-center justify-between">
             <h4 class="font-semibold text-stone-900">
               {{ unitTitle(unit) }}
-              <span
-                v-if="unit.kind === 'room' || unit.bedrooms !== null"
-                class="ml-1 text-sm font-normal text-stone-500"
-              >
-                <template v-if="unit.kind !== 'room'">
-                  {{ unit.bedrooms ? `${unit.bedrooms} bed` : "Studio" }}
-                  <template v-if="unit.bathrooms !== null">· {{ unit.bathrooms }} bath</template>
-                </template>
-                <template v-if="unit.rents.length">
-                  {{ unit.kind === "room" ? "" : "·" }}
-                  ${{ perPerson(unit).toLocaleString("en-US") }}/person
-                </template>
+              <span v-if="facts(unit)" class="ml-1 text-sm font-normal text-stone-500">
+                {{ facts(unit) }}
               </span>
             </h4>
             <div class="flex">
@@ -300,12 +318,20 @@ async function saveUnit() {
                 placeholder="2, 3R, Basement…"
               />
             </label>
-            <label v-if="kind === 'room'" class="label w-36">
-              <span class="whitespace-nowrap">
-                Room <span class="font-normal text-stone-400">(optional)</span>
-              </span>
-              <input v-model="roomName" class="field" maxlength="30" placeholder="A, Front…" />
-            </label>
+            <template v-if="kind === 'room'">
+              <label class="label w-36">
+                <span class="whitespace-nowrap">
+                  Room <span class="font-normal text-stone-400">(optional)</span>
+                </span>
+                <input v-model="roomName" class="field" maxlength="30" placeholder="A, Front…" />
+              </label>
+              <label class="label w-36">
+                <span class="whitespace-nowrap">
+                  Sq ft <span class="font-normal text-stone-400">(optional)</span>
+                </span>
+                <input v-model="sqft" class="field" type="number" min="1" max="2000" step="1" />
+              </label>
+            </template>
             <template v-else>
               <label class="label w-20">
                 <span>Beds <span class="text-red-700" aria-hidden="true">*</span></span>
@@ -335,11 +361,21 @@ async function saveUnit() {
               </label>
             </template>
           </div>
+          <div v-if="kind === 'room'" class="flex gap-4 text-sm text-stone-700">
+            <label class="flex items-center gap-1.5">
+              <input v-model="sharedBath" type="checkbox" />
+              Shared bathroom
+            </label>
+            <label class="flex items-center gap-1.5">
+              <input v-model="sharedKitchen" type="checkbox" />
+              Shared kitchen
+            </label>
+          </div>
           <p v-if="kind !== 'room'" class="text-xs text-stone-500">
             <span class="text-red-700">*</span> required
           </p>
           <p v-else class="text-xs text-stone-500">
-            A single bedroom with a shared bath. Leave the unit blank if it's in a house.
+            A single bedroom rented on its own. Leave the unit blank if it's in a house.
           </p>
           <button type="submit" class="btn self-start" :disabled="busy">Add {{ kind }}</button>
           <div
@@ -374,10 +410,23 @@ async function saveUnit() {
                   maxlength="30"
                 />
               </label>
-              <label v-if="editing.kind === 'room'" class="label w-36">
-                Room
-                <input v-model="edit.room" class="field" maxlength="30" />
-              </label>
+              <template v-if="editing.kind === 'room'">
+                <label class="label w-36">
+                  Room
+                  <input v-model="edit.room" class="field" maxlength="30" />
+                </label>
+                <label class="label w-24">
+                  Sq ft
+                  <input
+                    v-model="edit.sqft"
+                    class="field"
+                    type="number"
+                    min="1"
+                    max="2000"
+                    step="1"
+                  />
+                </label>
+              </template>
               <template v-else>
                 <label class="label w-20">
                   Beds
@@ -404,6 +453,16 @@ async function saveUnit() {
                   />
                 </label>
               </template>
+            </div>
+            <div v-if="editing.kind === 'room'" class="flex gap-4 text-sm text-stone-700">
+              <label class="flex items-center gap-1.5">
+                <input v-model="edit.sharedBath" type="checkbox" />
+                Shared bathroom
+              </label>
+              <label class="flex items-center gap-1.5">
+                <input v-model="edit.sharedKitchen" type="checkbox" />
+                Shared kitchen
+              </label>
             </div>
             <label class="label">
               Why are you changing it?

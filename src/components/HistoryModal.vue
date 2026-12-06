@@ -22,15 +22,22 @@ const fields: Record<string, string> = {
   room: "Room",
   bedrooms: "Beds",
   bathrooms: "Baths",
+  sqft: "Sq ft",
+  sharedBath: "Shared bath",
+  sharedKitchen: "Shared kitchen",
   date: "Start date",
   amount: "Rent",
 };
 const show = (k: string, v: unknown) =>
   v == null || v === ""
     ? "—"
-    : k === "amount"
-      ? `$${Number(v).toLocaleString("en-US")}`
-      : String(v);
+    : typeof v === "boolean"
+      ? v
+        ? "Yes"
+        : "No"
+      : k === "amount"
+        ? `$${Number(v).toLocaleString("en-US")}`
+        : String(v);
 // One line per field that changed; an add lists what was entered.
 const changes = (e: Edit) =>
   Object.keys(fields)
