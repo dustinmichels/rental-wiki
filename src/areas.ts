@@ -5,8 +5,8 @@ import type { ParcelSummary } from "./types";
 export const TOWNS = ["boston", "cambridge", "medford", "somerville"];
 export const townName = (t: string) => t[0]!.toUpperCase() + t.slice(1);
 
-// The areas the dropdown offers; only the selected one's data loads. The first is the default;
-// `id` names the others in the URL.
+// The areas the dropdown and home page offer; only the selected one's data loads. `id` is its
+// path (/boston).
 export const AREAS = [
   {
     id: "camberville",
@@ -15,6 +15,10 @@ export const AREAS = [
   },
   { id: "boston", name: "Boston", towns: ["boston"] },
 ];
+
+// The area a path like /boston names, if any.
+export const areaFromPath = (path: string) =>
+  AREAS.find((a) => `/${a.id}` === path.replace(/\/$/, ""));
 
 type Bounds = { w: number; s: number; e: number; n: number };
 

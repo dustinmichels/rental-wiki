@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { Check, ChevronRight, Code, Download, Info, Mail, Plus } from "@lucide/vue";
-import { computed, nextTick, onMounted, ref, shallowRef, watch } from "vue";
+import { ArrowLeft, ChevronRight, Download, Info, Menu, Plus } from "@lucide/vue";
+import { computed, nextTick, onMounted, ref, shallowRef, watch, watchEffect } from "vue";
+import AboutContent from "./components/AboutContent.vue";
 import { places } from "./addresses";
 import { api } from "./api";
-import { AREAS, median, TOWNS, townName } from "./areas";
+import { AREAS, areaFromPath, median, TOWNS, townName } from "./areas";
 import AddressSearch from "./components/AddressSearch.vue";
 import ManagerPanel from "./components/ManagerPanel.vue";
 import MapView from "./components/MapView.vue";
@@ -25,32 +26,23 @@ const managers = ref<(Manager & { buildings: number })[]>([]);
 const place = ref<Place | null>(null);
 const managerId = ref<number | null>(null);
 const about = ref(false);
-const dataInfo = ref(false);
-const privacy = [
-  "No accounts or sign-up",
-  "No cookies, ads, or analytics",
-  "IP addresses are never stored",
-];
+const aboutModal = ref(false); // mobile: About opens over the map instead of in the sidebar
 const list = ref<"units" | "managers" | null>(null);
 const mapView = ref<InstanceType<typeof MapView>>();
 const exportMenu = ref<HTMLDetailsElement>();
+const navMenu = ref<HTMLDetailsElement>(); // mobile hamburger
 
-// Close the export menu on any click except its own toggle (picking a format counts).
-function closeExport(e: MouseEvent) {
-  const menu = exportMenu.value;
-  if (menu?.open && !menu.querySelector("summary")!.contains(e.target as Node)) menu.open = false;
-}
-
-// Address is base64-decoded on click so it never appears in plain text in the source or bundle.
-function contact() {
-  const to = atob("Znc1Y212ampxQG1vem1haWwuY29t");
-  location.href = `mailto:${to}?subject=${encodeURIComponent("INQUIRY ABOUT RENTWIKI.ORG")}`;
+// Close the export and mobile menus on any click except their own toggle (picking an item counts).
+function closeMenus(e: MouseEvent) {
+  for (const menu of [exportMenu.value, navMenu.value])
+    if (menu?.open && !menu.querySelector("summary")!.contains(e.target as Node)) menu.open = false;
 }
 
 const pin = computed(() => place.value?.pos ?? null);
 
-// Only the selected area's addresses load. Boston is in the URL (?area=boston).
-const area = shallowRef(urlState().area); // shallow: compared by identity with AREAS entries
+// Only the selected area's addresses load. The area is the path (/boston); main.ts mounts this
+// page only for an area path.
+const area = shallowRef(urlState().area!); // shallow: compared by identity with AREAS entries
 const areaParcels = computed(() =>
   parcels.value.filter((p) => area.value.towns.some((t) => p.label.endsWith(`, ${townName(t)}`))),
 );
@@ -148,13 +140,13 @@ async function addData() {
   document.getElementById("address-search")?.focus();
 }
 
-// The area (unless the default), and the open building, company, page or list live in the URL
-// (?area=…, ?parcel=…, ?manager=…, ?about, ?list=…) so they can be shared and back/forward work.
+// The area is the path; the open building, company, page or list live in the query
+// (?parcel=…, ?manager=…, ?about, ?list=…) so they can be shared and back/forward work.
 function urlState() {
   const q = new URLSearchParams(location.search);
   const list = q.get("list");
   return {
-    area: AREAS.find((a) => a.id === q.get("area")) ?? AREAS[0]!,
+    area: areaFromPath(location.pathname),
     parcel: q.get("parcel"),
     manager: Number(q.get("manager")) || null,
     about: q.has("about"),
@@ -164,6 +156,7 @@ function urlState() {
 
 function openFromUrl() {
   const { area: a, parcel, manager, about, list } = urlState();
+  if (!a) return location.reload(); // Back to the home page, which main.ts mounts
   area.value = a;
   if (parcel) openParcel(parcel);
   else if (manager) openManager(manager);
@@ -193,9 +186,9 @@ watch(
           : list
             ? `list=${list}`
             : "";
-    const q = [area === AREAS[0] ? "" : `area=${area.id}`, page].filter(Boolean).join("&");
     const url = new URL(location.href);
-    url.search = q && `?${q}`;
+    url.pathname = `/${area.id}`;
+    url.search = page && `?${page}`;
     // A building link that only gained its area replaces the entry, so Back doesn't reopen it.
     if (parcel && parcel === now.parcel) history.replaceState(null, "", url);
     else history.pushState(null, "", url);
@@ -212,7 +205,8 @@ function onKey(e: KeyboardEvent) {
 onMounted(() => {
   addEventListener("popstate", openFromUrl);
   addEventListener("keydown", onKey);
-  addEventListener("click", closeExport);
+  addEventListener("click", closeMenus);
+  watchEffect(() => (document.title = `RentWiki · ${area.value.name}`));
   openFromUrl();
   loadParcels();
   loadManagers();
@@ -223,9 +217,9 @@ onMounted(() => {
 <template>
   <div class="flex h-dvh flex-col bg-stone-100 text-stone-800 antialiased">
     <header
-      class="z-10 flex items-center gap-3 border-b border-stone-200 bg-white/90 px-4 py-3 backdrop-blur sm:px-6 md:grid md:grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)]"
+      class="z-10 flex items-center gap-3 border-b border-stone-200 bg-white/90 px-4 py-3 backdrop-blur sm:px-6 md:grid md:grid-cols-[1fr_auto_1fr]"
     >
-      <h1 class="justify-self-start">
+      <h1 class="shrink-0 justify-self-start">
         <button
           type="button"
           class="group flex items-center gap-2 rounded-lg text-xl font-black tracking-tight text-stone-900 transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-teal-700 motion-safe:active:scale-90"
@@ -242,13 +236,38 @@ onMounted(() => {
           Rent <span class="-ml-1 text-teal-700">Wiki</span>
         </button>
       </h1>
-      <p class="hidden text-center text-sm leading-tight text-balance md:block">
-        <span class="text-stone-500">
-          Anonymously share what you pay in rent, to build transparency and tenant power.
-          <em>Currently serving the Boston area.</em>
-        </span>
-      </p>
-      <div class="ml-auto flex items-center justify-self-end">
+      <div class="ml-auto flex min-w-0 items-center gap-2 md:ml-0">
+        <select v-model="area" aria-label="Area" class="field w-auto min-w-0" @change="home">
+          <option v-for="a in AREAS" :key="a.name" :value="a">{{ a.name }}</option>
+        </select>
+        <select v-model="year" aria-label="Year" class="field w-auto">
+          <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
+        </select>
+      </div>
+      <details ref="navMenu" class="relative md:hidden">
+        <summary
+          class="flex cursor-pointer list-none rounded-full p-2 text-stone-600 hover:bg-teal-50 hover:text-teal-800 [&::-webkit-details-marker]:hidden"
+          aria-label="Menu"
+        >
+          <Menu class="size-5" aria-hidden="true" />
+        </summary>
+        <div
+          class="absolute right-0 z-20 mt-1 flex w-44 flex-col rounded-xl border border-stone-200 bg-white p-1 text-sm shadow-lg"
+        >
+          <button
+            type="button"
+            class="flex items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-stone-50 hover:text-teal-800"
+            @click="aboutModal = true"
+          >
+            <Info class="size-4 shrink-0 text-stone-400" aria-hidden="true" />
+            About
+          </button>
+        </div>
+      </details>
+      <Modal v-if="aboutModal" title="About Rent Wiki" @close="aboutModal = false">
+        <div class="flex flex-col gap-2"><AboutContent /></div>
+      </Modal>
+      <div class="hidden items-center justify-self-end md:flex">
         <details v-if="parcels.length" ref="exportMenu" class="relative">
           <summary
             class="flex cursor-pointer list-none items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800 [&::-webkit-details-marker]:hidden"
@@ -279,6 +298,10 @@ onMounted(() => {
           <Info class="size-4" aria-hidden="true" />
           About
         </button>
+        <button type="button" class="btn ml-2 hidden shrink-0 lg:inline-flex" @click="addData">
+          <Plus class="size-4" aria-hidden="true" />
+          Add data
+        </button>
       </div>
     </header>
     <main class="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -286,18 +309,16 @@ onMounted(() => {
         class="order-2 flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-stone-200 bg-white p-4 md:order-1 md:w-120 md:flex-none md:border-t-0 md:border-r"
       >
         <div class="mb-3 flex items-center justify-between gap-3">
-          <div class="flex items-center gap-2">
-            <select v-model="area" aria-label="Area" class="field w-auto" @change="home">
-              <option v-for="a in AREAS" :key="a.name" :value="a">{{ a.name }}</option>
-            </select>
-            <select v-model="year" aria-label="Year" class="field w-auto">
-              <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
-            </select>
-          </div>
-          <button type="button" class="btn hidden shrink-0 md:inline-flex" @click="addData">
-            <Plus class="size-4" aria-hidden="true" />
-            Add data
-          </button>
+          <p class="text-sm leading-tight text-balance text-stone-500">
+            Anonymously share what you pay in rent, to build transparency and tenant power.
+          </p>
+          <a
+            :href="base"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium text-teal-700 ring-1 ring-stone-300 hover:bg-teal-50 hover:text-teal-900"
+          >
+            <ArrowLeft class="size-4" aria-hidden="true" />
+            All areas
+          </a>
         </div>
         <button
           v-if="place || managerId || about || list"
@@ -320,94 +341,7 @@ onMounted(() => {
         <ManagerPanel v-else-if="managerId" :id="managerId" @open-parcel="openParcel" />
         <section v-else-if="about" class="flex grow flex-col gap-2">
           <h2 class="text-xl font-bold tracking-tight text-stone-900">About Rent Wiki</h2>
-          <p class="text-stone-600">
-            When a lease turns over, landlords can raise the rent as much as they like, and new
-            tenants rarely know what the last ones paid.
-          </p>
-          <p class="text-stone-600">
-            Rent Wiki is a shared record of what people actually pay, built by renters. See what
-            your neighbors pay and how rents have changed over time, so you can spot an unfair
-            increase and push back.
-          </p>
-          <div class="mt-2 flex flex-col gap-2 rounded-xl border border-stone-200 bg-stone-50 p-4">
-            <a
-              href="https://github.com/dustinmichels/rental-wiki"
-              target="_blank"
-              rel="noopener"
-              class="flex items-center gap-2 font-semibold text-teal-700 hover:text-teal-900"
-            >
-              <Code class="size-5" aria-hidden="true" />
-              Open source on GitHub
-            </a>
-            <ul class="flex flex-col gap-1 text-sm text-stone-600">
-              <li v-for="item in privacy" :key="item" class="flex items-center gap-2">
-                <Check class="size-4 shrink-0 text-teal-600" aria-hidden="true" />
-                {{ item }}
-              </li>
-            </ul>
-            <button
-              type="button"
-              class="self-start text-sm text-teal-700 underline hover:text-teal-900"
-              @click="dataInfo = true"
-            >
-              How your data is handled
-            </button>
-          </div>
-          <Modal v-if="dataInfo" title="How your data is handled" @close="dataInfo = false">
-            <div class="flex flex-col gap-3 text-sm text-stone-600">
-              <p>
-                Rent Wiki runs on Cloudflare Workers and stores data in a Cloudflare D1 database.
-                There are no accounts, cookies, ads, or analytics. What gets stored:
-              </p>
-              <ul class="list-disc pl-5">
-                <li>
-                  What you enter: units, rents, bedrooms, bathrooms, management companies, and edit
-                  notes. All of it is public.
-                </li>
-                <li>
-                  A random ID kept in your browser, stored on the server only as a hash, so you can
-                  fix or delete your own entries for 24 hours.
-                </li>
-                <li>
-                  A keyed hash of your IP address in the edit log, never the address itself, so
-                  changes can be reviewed and abuse traced.
-                </li>
-                <li>The time of each change, and a log of every edit so mistakes can be undone.</li>
-              </ul>
-              <p>
-                The code is open source on
-                <a
-                  href="https://github.com/dustinmichels/rental-wiki"
-                  target="_blank"
-                  rel="noopener"
-                  class="text-teal-700 underline hover:text-teal-900"
-                  >GitHub</a
-                >, so you can check all of this yourself.
-              </p>
-            </div>
-          </Modal>
-          <p class="mt-auto pt-4 text-sm text-stone-500">
-            By: Dustin Michels ·
-            <a
-              href="https://dustinmichels.com/"
-              target="_blank"
-              rel="noopener"
-              class="text-teal-700 underline hover:text-teal-900"
-              >Website</a
-            >
-            ·
-            <a
-              href="https://github.com/dustinmichels"
-              target="_blank"
-              rel="noopener"
-              class="text-teal-700 underline hover:text-teal-900"
-              >GitHub</a
-            >
-          </p>
-          <button type="button" class="btn self-start" @click="contact">
-            <Mail class="size-4" aria-hidden="true" />
-            Contact
-          </button>
+          <AboutContent />
         </section>
         <section v-else-if="list === 'units'">
           <h2 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
