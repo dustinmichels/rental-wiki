@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Download, Info } from "@lucide/vue";
+import { Download, Info, Mail } from "@lucide/vue";
 import { computed, onMounted, ref, watch } from "vue";
 import { allPlaces } from "./addresses";
 import { api } from "./api";
@@ -24,6 +24,12 @@ const exportMenu = ref<HTMLDetailsElement>();
 function closeExport(e: MouseEvent) {
   const menu = exportMenu.value;
   if (menu?.open && !menu.querySelector("summary")!.contains(e.target as Node)) menu.open = false;
+}
+
+// Address is base64-decoded on click so it never appears in plain text in the source or bundle.
+function contact() {
+  const to = atob("Znc1Y212ampxQG1vem1haWwuY29t");
+  location.href = `mailto:${to}?subject=${encodeURIComponent("INQUIRY ABOUT RENTWIKI.ORG")}`;
 }
 
 const pin = computed(() => place.value?.pos ?? null);
@@ -226,6 +232,10 @@ onMounted(() => {
               >GitHub</a
             >
           </p>
+          <button type="button" class="btn self-start" @click="contact">
+            <Mail class="size-4" aria-hidden="true" />
+            Contact
+          </button>
         </section>
         <div v-else class="flex flex-col gap-6">
           <section class="flex flex-col gap-2">
