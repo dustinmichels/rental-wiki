@@ -46,19 +46,29 @@ export function index(rows: Row[]): Entry[] {
 
 // Only queries starting with a house number.
 export function match(entries: Entry[], q: string, limit: number): Place[] {
-  const [num, ...rest] = words(q);
+  // Pasted addresses end in "MA 02130"; labels have neither. The first word stays: "10 ma" is Mass Ave.
+  const [num, ...rest] = words(q).filter(
+    (w, i) => i < 2 || !(w === "ma" || w === "massachusetts" || /^\d{5}$/.test(w)),
+  );
   const n = parseInt(num ?? "", 10);
   if (!(n > 0) || !rest.length) return [];
   const hits = entries.flatMap((e) => {
     if (e.lo > n || n > e.hi) return [];
     // Words found only in the town name rank lower: "30 medford st" wants Medford St.
+    // Then prefix-only matches: "15 st john st" wants St John St over Johnson St.
     let townOnly = 0;
+    let partial = 0;
     for (const t of rest) {
-      if (e.street.some((w) => w.startsWith(t))) continue;
+      if (e.street.includes(t)) continue;
+      if (e.street.some((w) => w.startsWith(t))) {
+        partial++;
+        continue;
+      }
       if (!e.place.some((w) => w.startsWith(t))) return [];
       townOnly++;
     }
-    return [{ e, rank: townOnly * 2 + Number(e.lo !== e.hi) }]; // then exact numbers before ranges
+    // then exact numbers before ranges
+    return [{ e, rank: townOnly * 100 + partial * 2 + Number(e.lo !== e.hi) }];
   });
   return hits
     .sort((a, b) => a.rank - b.rank)
