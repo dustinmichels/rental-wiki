@@ -1,15 +1,17 @@
 # rental-wiki
 
 A wiki for rents. Find your building on the map (Somerville, Cambridge, Medford), add your unit,
-and log what you pay month by month in a small spreadsheet. Anyone can add or correct data; there
-are no accounts.
+and log what you pay month by month in a small spreadsheet. There are no accounts. Anyone can add
+data; whoever added a unit or rent can change or delete it from the same browser for 24 hours.
+After that it is read-only, and anyone can flag it as wrong: three different people flagging hides
+it. Nothing is deleted, only hidden, and every write is recorded in the `edits` table.
 
 - **Buildings** are MassGIS assessor parcels. The assessor only splits a building into units for
   condos (one record per unit, sometimes with the unit number). Rentals like a three-family are one
   record, so renters add their own units ("2", "3R"). Known condo unit numbers are offered as
   one-click suggestions.
-- **Rents** are one amount per unit per month (`2025-09: $3,000`, `2026-09: $3,010`). The table
-  shows the change from the previous row.
+- **Rents** are one amount per unit per start date (`2025-09-01: $3,000`,
+  `2026-09-01: $3,010`). The table shows the change from the previous row.
 - **Managed by**: pick an existing management company, add a new one (name and office address),
   or tick "individual landlord". Individual landlords get no profile and no personal details.
   Each company has a profile page listing its buildings.
@@ -43,13 +45,16 @@ bun test                   # address search tests
 
 ```sh
 bunx wrangler d1 create rental-wiki   # once; paste the database_id into wrangler.jsonc
+bunx wrangler secret put IP_SALT      # once; any long random string, e.g. `openssl rand -hex 32`
 bun run types
 bun run db:migrate:remote
 bun run deploy
 ```
 
-Anyone with the URL can write. There is no rate limiting and no edit history yet; if vandalism
-shows up, add a Workers Rate Limiting binding and a revisions table.
+`IP_SALT` keys the HMAC that turns client IPs into the `edits.ip` hashes; writes fail without it.
+Locally it comes from `.dev.vars` (`IP_SALT=...`, not committed).
+
+Anyone with the URL can add data. There is no rate limiting or bot check yet; see `todo.md`.
 
 ## Changing the schema
 

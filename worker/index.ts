@@ -1,15 +1,23 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { and, asc, count, desc, eq, sql } from "drizzle-orm";
 import { getDb, type Db } from "./db";
-import { managers, parcels, rents, units } from "./db/schema";
+import { edits, managers, parcels, rents, units } from "./db/schema";
 
-// Anonymous wiki: no login, anyone may add and correct data.
-// shortcut: no rate limiting or edit history; add a Workers Rate Limiting binding and a
-// revisions table if vandalism shows up.
+// Anonymous wiki: no login. Anyone may add data. Whoever added a unit or rent may change or delete
+// it for 24 hours; after that it is read-only and can only be flagged. Every write is logged in
+// `edits`, and nothing is deleted, only hidden.
+// shortcut: no rate limiting or bot check; add a Workers Rate Limiting binding and Turnstile if
+// spam shows up (todo.md).
 const app = new Hono<{ Bindings: Env }>().basePath("/api");
+type C = Context<{ Bindings: Env }>;
 
 const PARCEL_ID = /^F_\d+_\d+$/; // MassGIS LOC_ID, see scripts/addresses.sql
-const MONTH = /^(19|20)\d\d-(0[1-9]|1[0-2])$/;
+// A real calendar day. V8 parses 2025-02-31 as March 3, so round-trip it.
+const isDate = (d: string) =>
+  /^(19|20)\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d) &&
+  new Date(d).toISOString().slice(0, 10) === d;
+const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const FLAGS_TO_HIDE = 3; // distinct people (IP hashes) since the row last changed
 // Around Cambridge, Medford and Somerville (the towns in public/addresses/).
 const inArea = (lat: number, lng: number) =>
   lat > 42.3 && lat < 42.5 && lng > -71.25 && lng < -70.95;
@@ -22,9 +30,94 @@ const body = (c: { req: { json: () => Promise<unknown> } }) =>
     () => ({}) as Record<string, unknown>,
   );
 const bad = (error: string) => Response.json({ error }, { status: 400 });
+const locked = () =>
+  Response.json(
+    {
+      error:
+        "Only the person who added this can change it, within 24 hours. If it's wrong, flag it.",
+    },
+    { status: 403 },
+  );
 
 // "Unit 2", "Apt 2", "#2" → "2".
 const unitName = (v: unknown) => str(v, 30)?.replace(/^(unit|apt\.?|apartment|#)\s*/i, "") || null;
+
+const utf8 = (s: string) => new TextEncoder().encode(s);
+const hex = (b: ArrayBuffer) =>
+  Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
+
+// SHA-256 of the random browser token src/api.ts sends; null when missing.
+async function ownerOf(c: C) {
+  const token = c.req.header("X-Editor");
+  if (!token || token.length > 100) return null;
+  return hex(await crypto.subtle.digest("SHA-256", utf8(token)));
+}
+
+// HMAC of the client IP, so flags can count distinct people without storing IPs.
+async function ipOf(c: C) {
+  if (!c.env.IP_SALT) throw new Error("IP_SALT secret is not set");
+  const key = await crypto.subtle.importKey(
+    "raw",
+    utf8(c.env.IP_SALT),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+  return hex(await crypto.subtle.sign("HMAC", key, utf8(ip)));
+}
+
+const mine = (row: { owner: string | null; createdAt: Date }, owner: string | null) =>
+  owner !== null && row.owner === owner && Date.now() - row.createdAt.getTime() < EDIT_WINDOW_MS;
+
+type Edit = typeof edits.$inferInsert;
+// Not awaited, so callers can put it in a db.batch with the write it records.
+const log = (
+  db: Db,
+  ip: string,
+  entity: Edit["entity"],
+  entityId: string | number,
+  action: Edit["action"],
+  before: unknown = null,
+  after: unknown = null,
+) => db.insert(edits).values({ entity, entityId: String(entityId), action, before, after, ip });
+
+const visibleUnit = (db: Db, id: number) =>
+  db
+    .select()
+    .from(units)
+    .where(and(eq(units.id, id), eq(units.hidden, false)));
+
+const visibleRent = (db: Db, unitId: number, date: string) =>
+  db
+    .select()
+    .from(rents)
+    .where(and(eq(rents.unitId, unitId), eq(rents.date, date), eq(rents.hidden, false)));
+
+// Logs a flag, and hides the row once FLAGS_TO_HIDE different people flagged it since its last
+// non-flag edit (so a correction or re-add starts the count over).
+async function flag(db: Db, ip: string, entity: "unit" | "rent", id: number) {
+  await log(db, ip, entity, id, "flag");
+  const entityId = String(id);
+  const [r] = await db
+    .select({ n: sql<number>`count(DISTINCT ${edits.ip})` })
+    .from(edits)
+    .where(
+      and(
+        eq(edits.entity, entity),
+        eq(edits.entityId, entityId),
+        eq(edits.action, "flag"),
+        sql`${edits.id} > coalesce((SELECT max(e2.id) FROM edits e2 WHERE e2.entity = ${entity} AND e2.entityId = ${entityId} AND e2.action <> 'flag'), 0)`,
+      ),
+    );
+  if (r!.n < FLAGS_TO_HIDE) return;
+  await db.batch([
+    entity === "unit"
+      ? db.update(units).set({ hidden: true }).where(eq(units.id, id))
+      : db.update(rents).set({ hidden: true }).where(eq(rents.id, id)),
+    log(db, ip, entity, id, "hide"),
+  ]);
+}
 
 // Creates the parcel row the first time anyone adds data to it. Label and position come from the
 // client's copy of the assessor data; only the first writer's copy is kept.
@@ -37,7 +130,8 @@ async function ensureParcel(db: Db, id: string, b: Record<string, unknown>) {
   return null;
 }
 
-async function detail(db: Db, id: string) {
+// `mine` tells the client which rows this browser may still change or delete.
+async function detail(db: Db, id: string, owner: string | null) {
   const [parcel] = await db.select().from(parcels).where(eq(parcels.id, id));
   const [manager] = parcel?.managerId
     ? await db.select().from(managers).where(eq(managers.id, parcel.managerId))
@@ -45,14 +139,20 @@ async function detail(db: Db, id: string) {
   const unitRows = await db
     .select()
     .from(units)
-    .where(eq(units.parcelId, id))
+    .where(and(eq(units.parcelId, id), eq(units.hidden, false)))
     .orderBy(asc(units.name));
   const rentRows = await db
-    .select({ unitId: rents.unitId, month: rents.month, amount: rents.amount })
+    .select({
+      unitId: rents.unitId,
+      date: rents.date,
+      amount: rents.amount,
+      owner: rents.owner,
+      createdAt: rents.createdAt,
+    })
     .from(rents)
     .innerJoin(units, eq(units.id, rents.unitId))
-    .where(eq(units.parcelId, id))
-    .orderBy(asc(rents.month));
+    .where(and(eq(units.parcelId, id), eq(rents.hidden, false)))
+    .orderBy(asc(rents.date));
   return {
     id,
     manager: manager ? { id: manager.id, name: manager.name, address: manager.address } : null,
@@ -62,9 +162,10 @@ async function detail(db: Db, id: string) {
       name: u.name,
       bedrooms: u.bedrooms,
       bathrooms: u.bathrooms,
+      mine: mine(u, owner),
       rents: rentRows
         .filter((r) => r.unitId === u.id)
-        .map(({ month, amount }) => ({ month, amount })),
+        .map((r) => ({ date: r.date, amount: r.amount, mine: mine(r, owner) })),
     })),
   };
 }
@@ -84,6 +185,7 @@ app.get("/parcels", async (c) => {
     })
     .from(parcels)
     .innerJoin(units, eq(units.parcelId, parcels.id))
+    .where(eq(units.hidden, false))
     .groupBy(parcels.id)
     .orderBy(desc(sql`max(${units.createdAt})`));
   const latest = await db
@@ -91,7 +193,7 @@ app.get("/parcels", async (c) => {
     .from(rents)
     .innerJoin(units, eq(units.id, rents.unitId))
     .where(
-      sql`${units.bedrooms} IS NOT NULL AND ${rents.month} = (SELECT max(r2.month) FROM rents r2 WHERE r2.unitId = ${rents.unitId})`,
+      sql`${units.bedrooms} IS NOT NULL AND ${units.hidden} = 0 AND ${rents.hidden} = 0 AND ${rents.date} = (SELECT max(r2.date) FROM rents r2 WHERE r2.unitId = ${rents.unitId} AND r2.hidden = 0)`,
     );
   const byParcel = Map.groupBy(latest, (r) => r.parcelId);
   return c.json(
@@ -103,9 +205,12 @@ app.get("/parcels", async (c) => {
   );
 });
 
-app.get("/parcels/:id", async (c) => c.json(await detail(getDb(c.env.DB), c.req.param("id"))));
+app.get("/parcels/:id", async (c) =>
+  c.json(await detail(getDb(c.env.DB), c.req.param("id"), await ownerOf(c))),
+);
 
-// Every rent on record, one row per unit-month, as CSV or GeoJSON points. Only parcels with rents.
+// Every rent on record, one row per unit and start date, as CSV or GeoJSON points. Only parcels
+// with rents.
 app.get("/export/:format{csv|geojson}", async (c) => {
   const rows = await getDb(c.env.DB)
     .select({
@@ -118,14 +223,15 @@ app.get("/export/:format{csv|geojson}", async (c) => {
       unit: units.name,
       bedrooms: units.bedrooms,
       bathrooms: units.bathrooms,
-      month: rents.month,
+      date: rents.date,
       rent: rents.amount,
     })
     .from(rents)
     .innerJoin(units, eq(units.id, rents.unitId))
     .innerJoin(parcels, eq(parcels.id, units.parcelId))
     .leftJoin(managers, eq(managers.id, parcels.managerId))
-    .orderBy(asc(parcels.label), asc(units.name), asc(rents.month));
+    .where(and(eq(units.hidden, false), eq(rents.hidden, false)))
+    .orderBy(asc(parcels.label), asc(units.name), asc(rents.date));
   const format = c.req.param("format");
   c.header("Content-Disposition", `attachment; filename="rents.${format}"`);
   if (format === "geojson") {
@@ -150,10 +256,12 @@ app.get("/export/:format{csv|geojson}", async (c) => {
 });
 
 // Sets who manages the building: a company, an individual (no details kept), or unknown.
+// Open to anyone; the edit log keeps the previous value.
 app.put("/parcels/:id/manager", async (c) => {
   const id = c.req.param("id");
   if (!PARCEL_ID.test(id)) return c.json({ error: "not found" }, 404);
   const db = getDb(c.env.DB);
+  const ip = await ipOf(c);
   const b = await body(c);
   const managerId = b.managerId == null ? null : Number(b.managerId);
   const individual = b.individual === true;
@@ -164,14 +272,24 @@ app.put("/parcels/:id/manager", async (c) => {
   }
   const err = await ensureParcel(db, id, b);
   if (err) return bad(err);
-  await db.update(parcels).set({ managerId, individual }).where(eq(parcels.id, id));
-  return c.json(await detail(db, id));
+  const [old] = await db
+    .select({ managerId: parcels.managerId, individual: parcels.individual })
+    .from(parcels)
+    .where(eq(parcels.id, id));
+  await db.batch([
+    db.update(parcels).set({ managerId, individual }).where(eq(parcels.id, id)),
+    log(db, ip, "parcel", id, "update", old, { managerId, individual }),
+  ]);
+  return c.json(await detail(db, id, await ownerOf(c)));
 });
 
+// Re-adding a hidden unit's name brings it back, as a new unit owned by whoever re-added it.
 app.post("/parcels/:id/units", async (c) => {
   const id = c.req.param("id");
   if (!PARCEL_ID.test(id)) return c.json({ error: "not found" }, 404);
   const db = getDb(c.env.DB);
+  const ip = await ipOf(c);
+  const owner = await ownerOf(c);
   const b = await body(c);
   const name = unitName(b.name);
   if (!name) return bad("Unit name is required (max 30 characters)");
@@ -183,53 +301,108 @@ app.post("/parcels/:id/units", async (c) => {
     return bad("Bathrooms must be a number from 0 to 20, in halves (e.g. 1.5)");
   const err = await ensureParcel(db, id, b);
   if (err) return bad(err);
+  const values = { bedrooms: bedrooms as number, bathrooms: baths, owner };
   const [row] = await db
     .insert(units)
-    .values({ parcelId: id, name, bedrooms: bedrooms as number, bathrooms: baths })
-    .onConflictDoNothing()
+    .values({ parcelId: id, name, ...values })
+    .onConflictDoUpdate({
+      target: [units.parcelId, units.name],
+      set: { ...values, hidden: false, createdAt: new Date() },
+      setWhere: eq(units.hidden, true),
+    })
     .returning();
   if (!row) return bad(`Unit ${name} already exists`);
-  return c.json(await detail(db, id), 201);
+  await log(db, ip, "unit", row.id, "create", null, { parcelId: id, name, bedrooms, bathrooms });
+  return c.json(await detail(db, id, owner), 201);
 });
 
-// Only empty units can be removed, so a typo can be fixed without wiping anyone's rent history.
+// Only the creator, only within the edit window, and only once its rents are gone.
 app.delete("/units/:id", async (c) => {
   const db = getDb(c.env.DB);
   const id = Number(c.req.param("id"));
-  const [unit] = await db.select().from(units).where(eq(units.id, id));
+  const [unit] = await visibleUnit(db, id);
   if (!unit) return c.json({ error: "not found" }, 404);
-  const [r] = await db.select({ n: count() }).from(rents).where(eq(rents.unitId, id));
+  const owner = await ownerOf(c);
+  if (!mine(unit, owner)) return locked();
+  const [r] = await db
+    .select({ n: count() })
+    .from(rents)
+    .where(and(eq(rents.unitId, id), eq(rents.hidden, false)));
   if (r!.n) return bad("Delete this unit's rents first");
-  await db.delete(units).where(eq(units.id, id));
-  return c.json(await detail(db, unit.parcelId));
+  await db.batch([
+    db.update(units).set({ hidden: true }).where(eq(units.id, id)),
+    log(db, await ipOf(c), "unit", id, "delete"),
+  ]);
+  return c.json(await detail(db, unit.parcelId, owner));
 });
 
-app.put("/units/:id/rents/:month", async (c) => {
+app.post("/units/:id/flag", async (c) => {
+  const db = getDb(c.env.DB);
+  const id = Number(c.req.param("id"));
+  const [unit] = await visibleUnit(db, id);
+  if (!unit) return c.json({ error: "not found" }, 404);
+  await flag(db, await ipOf(c), "unit", id);
+  return c.json(await detail(db, unit.parcelId, await ownerOf(c)));
+});
+
+// Adds a rent, or changes one this browser added in the last 24 hours. A date that was hidden
+// can be added again.
+app.put("/units/:id/rents/:date", async (c) => {
   const db = getDb(c.env.DB);
   const unitId = Number(c.req.param("id"));
-  const month = c.req.param("month");
+  const date = c.req.param("date");
   const amount = Number((await body(c)).amount);
-  if (!MONTH.test(month)) return bad("Month must look like 2025-09");
+  if (!isDate(date)) return bad("Date must look like 2025-09-01");
   if (!Number.isInteger(amount) || amount < 1 || amount > 100_000)
     return bad("Rent must be a whole dollar amount between $1 and $100,000");
-  const [unit] = await db.select().from(units).where(eq(units.id, unitId));
+  const [unit] = await visibleUnit(db, unitId);
   if (!unit) return c.json({ error: "not found" }, 404);
-  await db
-    .insert(rents)
-    .values({ unitId, month, amount })
-    .onConflictDoUpdate({ target: [rents.unitId, rents.month], set: { amount } });
-  return c.json(await detail(db, unit.parcelId));
+  const ip = await ipOf(c);
+  const owner = await ownerOf(c);
+  const [old] = await visibleRent(db, unitId, date);
+  if (old) {
+    if (!mine(old, owner)) return locked();
+    await db.batch([
+      db.update(rents).set({ amount }).where(eq(rents.id, old.id)),
+      log(db, ip, "rent", old.id, "update", { amount: old.amount }, { amount }),
+    ]);
+  } else {
+    const [row] = await db
+      .insert(rents)
+      .values({ unitId, date, amount, owner })
+      .onConflictDoUpdate({
+        target: [rents.unitId, rents.date],
+        set: { amount, owner, hidden: false, createdAt: new Date() },
+      })
+      .returning();
+    await log(db, ip, "rent", row!.id, "create", null, { unitId, date, amount });
+  }
+  return c.json(await detail(db, unit.parcelId, owner));
 });
 
-app.delete("/units/:id/rents/:month", async (c) => {
+app.delete("/units/:id/rents/:date", async (c) => {
   const db = getDb(c.env.DB);
   const unitId = Number(c.req.param("id"));
-  const [unit] = await db.select().from(units).where(eq(units.id, unitId));
-  if (!unit) return c.json({ error: "not found" }, 404);
-  await db
-    .delete(rents)
-    .where(and(eq(rents.unitId, unitId), eq(rents.month, c.req.param("month"))));
-  return c.json(await detail(db, unit.parcelId));
+  const [unit] = await visibleUnit(db, unitId);
+  const [rent] = unit ? await visibleRent(db, unitId, c.req.param("date")) : [];
+  if (!unit || !rent) return c.json({ error: "not found" }, 404);
+  const owner = await ownerOf(c);
+  if (!mine(rent, owner)) return locked();
+  await db.batch([
+    db.update(rents).set({ hidden: true }).where(eq(rents.id, rent.id)),
+    log(db, await ipOf(c), "rent", rent.id, "delete"),
+  ]);
+  return c.json(await detail(db, unit.parcelId, owner));
+});
+
+app.post("/units/:id/rents/:date/flag", async (c) => {
+  const db = getDb(c.env.DB);
+  const unitId = Number(c.req.param("id"));
+  const [unit] = await visibleUnit(db, unitId);
+  const [rent] = unit ? await visibleRent(db, unitId, c.req.param("date")) : [];
+  if (!unit || !rent) return c.json({ error: "not found" }, 404);
+  await flag(db, await ipOf(c), "rent", rent.id);
+  return c.json(await detail(db, unit.parcelId, await ownerOf(c)));
 });
 
 app.get("/managers", async (c) => {
@@ -254,12 +427,14 @@ app.post("/managers", async (c) => {
   if (!name) return bad("Company name is required (max 100 characters)");
   if (address == null) return bad("Address is too long (max 200 characters)");
   const db = getDb(c.env.DB);
+  const ip = await ipOf(c);
   const [row] = await db
     .insert(managers)
     .values({ name, address })
     .onConflictDoNothing()
     .returning();
   if (!row) return bad(`"${name}" already exists; pick it from the list`);
+  await log(db, ip, "manager", row.id, "create", null, { name, address });
   return c.json({ id: row.id, name: row.name, address: row.address, buildings: 0 }, 201);
 });
 

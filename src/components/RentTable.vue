@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { X } from "@lucide/vue";
+import { Flag, X } from "@lucide/vue";
 import { computed, ref } from "vue";
 import { api, errorText } from "../api";
 import type { ParcelDetail, Unit } from "../types";
 
-// Spreadsheet-style rent history for one unit: every cell saves on change; the last row adds one.
+// Spreadsheet-style rent history for one unit: rows this browser added in the last 24 hours save
+// on change; older rows are read-only and can be flagged. The last row adds one.
 const props = defineProps<{ unit: Unit }>();
 const emit = defineEmits<{ update: [detail: ParcelDetail] }>();
 
-const newMonth = ref("");
+const newDate = ref("");
 const newAmount = ref("");
 const error = ref("");
+const note = ref("");
 const busy = ref(false);
 // Bumped after a failed edit so the inputs re-render with the saved values.
 const version = ref(0);
@@ -32,6 +34,7 @@ const changes = computed(() =>
 
 async function run(steps: () => Promise<ParcelDetail>) {
   error.value = "";
+  note.value = "";
   busy.value = true;
   try {
     emit("update", await steps());
@@ -45,37 +48,49 @@ async function run(steps: () => Promise<ParcelDetail>) {
   }
 }
 
-const put = (month: string, amount: number) =>
-  api<ParcelDetail>(`units/${props.unit.id}/rents/${month}`, "PUT", { amount });
-const del = (month: string) => api<ParcelDetail>(`units/${props.unit.id}/rents/${month}`, "DELETE");
+const put = (date: string, amount: number) =>
+  api<ParcelDetail>(`units/${props.unit.id}/rents/${date}`, "PUT", { amount });
+const del = (date: string) => api<ParcelDetail>(`units/${props.unit.id}/rents/${date}`, "DELETE");
 // Accept pasted amounts like "$2,875.00".
 const parseAmount = (value: string) => Number(value.replace(/[$,\s]/g, ""));
 
-function setAmount(month: string, value: string) {
-  run(() => put(month, parseAmount(value)));
+function setAmount(date: string, value: string) {
+  run(() => put(date, parseAmount(value)));
 }
 
-function setMonth(old: string, month: string) {
-  if (!month || props.unit.rents.some((r) => r.month === month)) {
-    if (month) error.value = `There is already a rent for ${month}`;
+function setDate(old: string, date: string) {
+  if (!date || props.unit.rents.some((r) => r.date === date)) {
+    if (date) error.value = `There is already a rent for ${date}`;
     return void version.value++;
   }
-  const amount = props.unit.rents.find((r) => r.month === old)!.amount;
-  // Add the new month before removing the old one, so a failure loses nothing.
-  run(async () => (await put(month, amount), del(old)));
+  const amount = props.unit.rents.find((r) => r.date === old)!.amount;
+  // Add the new date before removing the old one, so a failure loses nothing.
+  run(async () => (await put(date, amount), del(old)));
 }
 
-function remove(month: string) {
-  if (confirm(`Delete the rent for ${month}?`)) run(() => del(month));
+function remove(date: string) {
+  if (confirm(`Delete the rent for ${date}?`)) run(() => del(date));
 }
+
+async function flag(date: string) {
+  if (!confirm(`Flag the rent for ${date} as wrong? It's hidden once a few people flag it.`))
+    return;
+  const path = `units/${props.unit.id}/rents/${date}/flag`;
+  if (await run(() => api<ParcelDetail>(path, "POST"))) note.value = "Thanks, flagged.";
+}
+
+// Parse as local midnight: a bare "YYYY-MM-DD" is UTC and would show the previous day here.
+const dateLabel = (date: string) =>
+  new Date(`${date}T00:00`).toLocaleDateString("en-US", { dateStyle: "medium" });
 
 async function add() {
-  if (!newMonth.value || !newAmount.value.trim())
-    return void (error.value = "Enter both a month and a rent.");
-  if (props.unit.rents.some((r) => r.month === newMonth.value))
-    return void (error.value = `There is already a rent for ${newMonth.value}; edit it above.`);
-  if (await run(() => put(newMonth.value, parseAmount(newAmount.value)))) {
-    newMonth.value = "";
+  const date = newDate.value;
+  if (!date || !newAmount.value.trim())
+    return void (error.value = "Enter both a start date and a rent.");
+  if (props.unit.rents.some((r) => r.date === date))
+    return void (error.value = `There is already a rent for ${date} above.`);
+  if (await run(() => put(date, parseAmount(newAmount.value)))) {
+    newDate.value = "";
     newAmount.value = "";
   }
 }
@@ -86,59 +101,76 @@ async function add() {
     <table class="w-full table-fixed border-collapse text-sm">
       <thead>
         <tr class="text-left text-xs font-semibold tracking-wider text-stone-400 uppercase">
-          <th class="w-[38%] px-1 pb-1 font-semibold">Month</th>
+          <th class="w-[38%] px-1 pb-1 font-semibold">Start date</th>
           <th class="w-[27%] px-1 pb-1 font-semibold">Rent / month</th>
           <th class="px-1 pb-1 font-semibold">Change</th>
           <th class="w-8"></th>
         </tr>
       </thead>
       <tbody :key="version">
-        <tr v-for="(r, i) in unit.rents" :key="r.month" class="border-t border-stone-200">
-          <td class="p-0">
-            <input
-              type="month"
-              class="cell"
-              :value="r.month"
-              :aria-label="`Month for row ${i + 1}`"
-              :disabled="busy"
-              @change="setMonth(r.month, ($event.target as HTMLInputElement).value)"
-            />
-          </td>
-          <td class="p-0">
-            <input
-              type="text"
-              inputmode="decimal"
-              class="cell"
-              :value="r.amount"
-              :aria-label="`Rent for ${r.month}`"
-              :disabled="busy"
-              @change="setAmount(r.month, ($event.target as HTMLInputElement).value)"
-            />
-          </td>
+        <tr v-for="(r, i) in unit.rents" :key="r.date" class="border-t border-stone-200">
+          <template v-if="r.mine">
+            <td class="p-0">
+              <input
+                type="date"
+                class="cell"
+                :value="r.date"
+                :aria-label="`Start date for row ${i + 1}`"
+                :disabled="busy"
+                @change="setDate(r.date, ($event.target as HTMLInputElement).value)"
+              />
+            </td>
+            <td class="p-0">
+              <input
+                type="text"
+                inputmode="decimal"
+                class="cell"
+                :value="r.amount"
+                :aria-label="`Rent for ${r.date}`"
+                :disabled="busy"
+                @change="setAmount(r.date, ($event.target as HTMLInputElement).value)"
+              />
+            </td>
+          </template>
+          <template v-else>
+            <td class="px-1.5 py-1.5">{{ dateLabel(r.date) }}</td>
+            <td class="px-1.5 py-1.5 tabular-nums">${{ r.amount.toLocaleString("en-US") }}</td>
+          </template>
           <td class="truncate px-2 text-xs" :class="changes[i]!.color">
             {{ changes[i]!.text }}
           </td>
           <td class="text-center">
             <button
+              v-if="r.mine"
               type="button"
               class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-red-700"
-              :aria-label="`Delete rent for ${r.month}`"
+              :aria-label="`Delete rent for ${r.date}`"
               title="Delete row"
               :disabled="busy"
-              @click="remove(r.month)"
+              @click="remove(r.date)"
             >
               <X class="size-4" />
+            </button>
+            <button
+              v-else
+              type="button"
+              class="rounded-full p-1 text-stone-300 hover:bg-stone-100 hover:text-amber-700"
+              :aria-label="`Flag rent for ${r.date} as wrong`"
+              title="Flag as wrong"
+              :disabled="busy"
+              @click="flag(r.date)"
+            >
+              <Flag class="size-4" />
             </button>
           </td>
         </tr>
         <tr class="border-t border-dashed border-stone-300 bg-stone-50/60">
           <td class="p-0">
             <input
-              v-model="newMonth"
-              type="month"
+              v-model="newDate"
+              type="date"
               class="cell"
-              aria-label="New month"
-              placeholder="YYYY-MM"
+              aria-label="New start date"
               :disabled="busy"
             />
           </td>
@@ -161,5 +193,6 @@ async function add() {
       </tbody>
     </table>
     <p v-if="error" class="mt-2 text-sm text-red-700" role="alert">{{ error }}</p>
+    <p v-else-if="note" class="mt-2 text-sm text-stone-500" role="status">{{ note }}</p>
   </div>
 </template>

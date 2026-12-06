@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Building2, Trash2 } from "@lucide/vue";
+import { Building2, Flag, Trash2 } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { api, errorText } from "../api";
 import type { Manager, ParcelDetail, Place, Unit } from "../types";
@@ -81,6 +81,18 @@ async function removeUnit(id: number, name: string) {
     unitError.value = errorText(e);
   }
 }
+
+// Units flagged from this page, so their button can say so.
+const flagged = ref(new Set<number>());
+async function flagUnit(id: number, name: string) {
+  if (!confirm(`Flag unit ${name} as wrong? It's hidden once a few people flag it.`)) return;
+  try {
+    update(await api<ParcelDetail>(`units/${id}/flag`, "POST"));
+    flagged.value.add(id);
+  } catch (e) {
+    unitError.value = errorText(e);
+  }
+}
 </script>
 
 <template>
@@ -158,7 +170,7 @@ async function removeUnit(id: number, name: string) {
               </span>
             </h4>
             <button
-              v-if="!unit.rents.length"
+              v-if="unit.mine && !unit.rents.length"
               type="button"
               class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-red-700"
               :aria-label="`Remove unit ${unit.name}`"
@@ -166,6 +178,17 @@ async function removeUnit(id: number, name: string) {
               @click="removeUnit(unit.id, unit.name)"
             >
               <Trash2 class="size-4" />
+            </button>
+            <span v-else-if="flagged.has(unit.id)" class="text-xs text-stone-400">Flagged</span>
+            <button
+              v-else-if="!unit.mine"
+              type="button"
+              class="rounded-full p-1 text-stone-300 hover:bg-stone-100 hover:text-amber-700"
+              :aria-label="`Flag unit ${unit.name} as wrong`"
+              title="Flag as wrong"
+              @click="flagUnit(unit.id, unit.name)"
+            >
+              <Flag class="size-4" />
             </button>
           </div>
           <RentTable :unit @update="update" />

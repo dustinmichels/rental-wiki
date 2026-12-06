@@ -1,10 +1,21 @@
 import { sql } from "drizzle-orm";
-import { integer, real, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
+import {
+  index,
+  integer,
+  real,
+  sqliteTable,
+  text,
+  unique,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
 
 const createdAt = () =>
   integer({ mode: "timestamp" })
     .notNull()
     .default(sql`(unixepoch())`);
+
+// Rows are never deleted: hidden rows are left out of every read and stay in the edit log.
+const hidden = () => integer({ mode: "boolean" }).notNull().default(false);
 
 // Management companies only: individual landlords are a flag on the parcel, never a profile.
 export const managers = sqliteTable(
@@ -40,12 +51,16 @@ export const units = sqliteTable(
     // Required for new units; null only for rows added before these columns existed.
     bedrooms: integer(), // 0 = studio
     bathrooms: real(), // halves allowed, e.g. 1.5
+    // SHA-256 of the creator's browser token (src/api.ts); they may change or delete the row for
+    // 24 hours, after which it can only be flagged. Null for rows from before tokens.
+    owner: text(),
+    hidden: hidden(),
     createdAt: createdAt(),
   },
   (t) => [unique().on(t.parcelId, t.name)],
 );
 
-// One rent per unit per month ("YYYY-MM"), in whole dollars.
+// One rent per unit per start date ("YYYY-MM-DD"), in whole dollars.
 export const rents = sqliteTable(
   "rents",
   {
@@ -53,9 +68,29 @@ export const rents = sqliteTable(
     unitId: integer()
       .notNull()
       .references(() => units.id, { onDelete: "cascade" }),
-    month: text().notNull(),
+    date: text().notNull(),
     amount: integer().notNull(),
+    owner: text(), // see units.owner
+    hidden: hidden(),
     createdAt: createdAt(),
   },
-  (t) => [unique().on(t.unitId, t.month)],
+  (t) => [unique().on(t.unitId, t.date)],
+);
+
+// Append-only log of every write, so any change can be reviewed and undone by hand.
+// `ip` is an HMAC of the client IP with the IP_SALT secret: lets flags count distinct people
+// without storing addresses.
+export const edits = sqliteTable(
+  "edits",
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    entity: text({ enum: ["parcel", "manager", "unit", "rent"] }).notNull(),
+    entityId: text().notNull(),
+    action: text({ enum: ["create", "update", "delete", "flag", "hide"] }).notNull(),
+    before: text({ mode: "json" }),
+    after: text({ mode: "json" }),
+    ip: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("edits_entity").on(t.entity, t.entityId)],
 );

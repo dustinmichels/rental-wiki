@@ -1,8 +1,15 @@
+// Random id for this browser, sent with every request: the server lets it change or delete what
+// it added for 24 hours. Clearing site data gives up that ability.
+const editor: string = (localStorage.editor ??= crypto.randomUUID());
+
 // JSON in, JSON out; a non-2xx response throws its `error` message for display.
 export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   const res = await fetch(`/api/${path}`, {
     method,
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers: {
+      "X-Editor": editor,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = await res.json().catch(() => ({}));

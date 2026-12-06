@@ -10,13 +10,16 @@ export type Place = {
   count: number | null; // number of units, when the assessor knows
 };
 
-export type Rent = { month: string; amount: number }; // month: "YYYY-MM", amount in dollars
+// `mine`: this browser added it less than 24 hours ago, so it may change or delete it.
+// Everything else is read-only and can only be flagged.
+export type Rent = { date: string; amount: number; mine: boolean }; // date: "YYYY-MM-DD", dollars
 // bedrooms/bathrooms are null only for units added before they were asked for.
 export type Unit = {
   id: number;
   name: string;
   bedrooms: number | null; // 0 = studio
   bathrooms: number | null;
+  mine: boolean;
   rents: Rent[];
 };
 export type Manager = { id: number; name: string; address: string };
