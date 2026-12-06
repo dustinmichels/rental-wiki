@@ -3,11 +3,17 @@
 const editor: string = (localStorage.editor ??= crypto.randomUUID());
 
 // JSON in, JSON out; a non-2xx response throws its `error` message for display.
-export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+export async function api<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  headers: Record<string, string> = {},
+): Promise<T> {
   const res = await fetch(`/api/${path}`, {
     method,
     headers: {
       "X-Editor": editor,
+      ...headers,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),

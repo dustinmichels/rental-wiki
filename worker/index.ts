@@ -1,13 +1,13 @@
 import { Hono, type Context } from "hono";
-import { and, asc, count, desc, eq, getTableColumns, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, lt, ne, sql } from "drizzle-orm";
 import { getDb, type Db } from "./db";
 import { edits, managers, parcels, rents, unlabelledRoom, units } from "./db/schema";
 
 // Anonymous wiki: no login. Anyone may add data, and anyone may change it with a note saying why.
 // Whoever added a unit or rent may also change it without a note, or delete it, for 24 hours.
 // Every write is logged in `edits`, and nothing is deleted, only hidden.
-// shortcut: no rate limiting or bot check; add a Workers Rate Limiting binding and Turnstile if
-// spam shows up (todo.md).
+// Writes are rate limited per IP hash (WRITE_LIMIT in wrangler.jsonc); there is no bot check yet,
+// add Turnstile if spam comes from many IPs (todo.md).
 const app = new Hono<{ Bindings: Env }>().basePath("/api");
 type C = Context<{ Bindings: Env }>;
 
@@ -187,6 +187,16 @@ async function detail(db: Db, id: string, owner: string | null) {
     })),
   };
 }
+
+// Writes per IP hash, so a script can't overwrite every rent at once. The binding counts per
+// Cloudflare location and is approximate. Admin requests are exempt so bulk reverts can run.
+app.use(async (c, next) => {
+  if (c.req.method === "GET" || c.req.path.startsWith("/api/admin/")) return next();
+  const { success } = await c.env.WRITE_LIMIT.limit({ key: await ipOf(c) });
+  if (!success)
+    return c.json({ error: "Too many changes at once. Wait a minute and try again." }, 429);
+  await next();
+});
 
 // Parcels with a rent starting in `?year=` (default: this year), for the map and the "recently
 // added" list. `units` counts units with such a rent; `perPerson` holds each one's latest rent that
@@ -423,8 +433,11 @@ app.put("/units/:id/rents/:date", async (c) => {
   const b = await body(c);
   const amount = Number(b.amount);
   if (!isDate(date)) return bad("Date must look like 2025-09-01");
-  if (!Number.isInteger(amount) || amount < 1 || amount > 100_000)
-    return bad("Rent must be a whole dollar amount between $1 and $100,000");
+  // Leases are often signed months ahead, so a start date may be up to a year out.
+  if (new Date(date).getTime() > Date.now() + 366 * 86_400_000)
+    return bad("Start date can't be more than a year from now");
+  if (!Number.isInteger(amount) || amount < 300 || amount > 15_000)
+    return bad("Rent must be a whole dollar amount between $300 and $15,000 a month");
   const [unit] = await visibleUnit(db, unitId);
   if (!unit) return c.json({ error: "not found" }, 404);
   const ip = await ipOf(c);
@@ -533,6 +546,121 @@ app.get("/managers/:id", async (c) => {
     .where(eq(parcels.managerId, id))
     .orderBy(asc(parcels.label));
   return c.json({ id: m.id, name: m.name, address: m.address, buildings });
+});
+
+// Admin: the "recent changes" page at /admin (src/AdminPage.vue). Needs the ADMIN_TOKEN secret;
+// without it every admin request is refused.
+app.use("/admin/*", async (c, next) => {
+  const want = c.env.ADMIN_TOKEN;
+  const got = c.req.header("Authorization")?.replace(/^Bearer /, "") ?? "";
+  // Compare digests: same length, so the comparison time says nothing about the token.
+  const digest = (s: string) => crypto.subtle.digest("SHA-256", utf8(s));
+  if (!want || !crypto.subtle.timingSafeEqual(await digest(want), await digest(got)))
+    return c.json({ error: "Wrong admin token" }, 401);
+  await next();
+});
+
+// Newest edits first, 100 at a time (`?before=<edit id>` for older ones), optionally from one IP
+// hash. `place` names the building (or company) the edit touched.
+app.get("/admin/edits", async (c) => {
+  const before = Number(c.req.query("before"));
+  const ip = c.req.query("ip");
+  return c.json(
+    await getDb(c.env.DB)
+      .select({
+        ...getTableColumns(edits),
+        place: sql<string | null>`CASE edits.entity
+          WHEN 'parcel' THEN (SELECT label FROM parcels p WHERE p.id = edits.entityId)
+          WHEN 'unit' THEN (SELECT p.label FROM units u JOIN parcels p ON p.id = u.parcelId WHERE u.id = edits.entityId)
+          WHEN 'rent' THEN (SELECT p.label FROM rents r JOIN units u ON u.id = r.unitId JOIN parcels p ON p.id = u.parcelId WHERE r.id = edits.entityId)
+          ELSE (SELECT name FROM managers m WHERE m.id = edits.entityId) END`,
+      })
+      .from(edits)
+      .where(and(before ? lt(edits.id, before) : undefined, ip ? eq(edits.ip, ip) : undefined))
+      .orderBy(desc(edits.id))
+      .limit(100),
+  );
+});
+
+// Undoes one edit: hides what it added, unhides what it deleted, or puts back the values it
+// changed. Logged like any other edit, with the note "Reverted edit #N". Returns an error message,
+// or null when done.
+async function undo(c: C, db: Db, e: typeof edits.$inferSelect): Promise<string | null> {
+  // Companies have no `hidden` column yet, so their creation can't be undone here.
+  const table = { unit: units, rent: rents, parcel: parcels, manager: null }[e.entity];
+  const set: Record<string, unknown> | null =
+    e.action === "create"
+      ? { hidden: true }
+      : e.action === "delete" || e.action === "hide"
+        ? { hidden: false }
+        : e.action === "update"
+          ? (e.before as Record<string, unknown> | null)
+          : null;
+  // Only real columns, in case an old log entry has fields the table no longer has.
+  const keys = table && set ? Object.keys(set).filter((k) => k in getTableColumns(table)) : [];
+  if (!table || !set || !keys.length) return `Can't undo a ${e.entity} ${e.action}`;
+  const where = sql`${table.id} = ${e.entityId}`;
+  // The three tables differ in type only; `keys` are columns of the one picked.
+  const [cur] = await db
+    .select()
+    .from(table as typeof units)
+    .where(where);
+  if (!cur) return "not found";
+  const pick = (o: Record<string, unknown>) => Object.fromEntries(keys.map((k) => [k, o[k]]));
+  try {
+    await db.batch([
+      db
+        .update(table as typeof units)
+        .set(pick(set))
+        .where(where),
+      log(
+        db,
+        await ipOf(c),
+        e.entity,
+        e.entityId,
+        set.hidden === true ? "delete" : "update",
+        pick(cur),
+        pick(set),
+        `Reverted edit #${e.id}`,
+      ),
+    ]);
+  } catch (err) {
+    if (String(err).includes("UNIQUE")) return "Another unit has that number now";
+    throw err;
+  }
+  return null;
+}
+
+app.post("/admin/edits/:id/revert", async (c) => {
+  const db = getDb(c.env.DB);
+  const [e] = await db
+    .select()
+    .from(edits)
+    .where(eq(edits.id, Number(c.req.param("id"))));
+  if (!e) return c.json({ error: "not found" }, 404);
+  const err = await undo(c, db, e);
+  return err ? bad(err) : c.json({ ok: true });
+});
+
+// Undoes every edit from one IP hash, newest first so stacked changes to a row unwind in order.
+// A request may only make so many D1 queries, so this does BULK edits per call; call again with
+// `?before=<next>` until `next` is null.
+const BULK = 20;
+app.post("/admin/ips/:ip/revert", async (c) => {
+  const db = getDb(c.env.DB);
+  const before = Number(c.req.query("before"));
+  const batch = await db
+    .select()
+    .from(edits)
+    .where(and(eq(edits.ip, c.req.param("ip")), before ? lt(edits.id, before) : undefined))
+    .orderBy(desc(edits.id))
+    .limit(BULK);
+  const failed: { id: number; error: string }[] = [];
+  for (const e of batch) {
+    const error = await undo(c, db, e);
+    if (error) failed.push({ id: e.id, error });
+  }
+  return c.json({ failed, next: batch.length === BULK ? batch.at(-1)!.id : null });
 });
 
 export default app;

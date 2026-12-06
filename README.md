@@ -49,6 +49,7 @@ bun test                   # address search and area median tests
 ```sh
 bunx wrangler d1 create rental-wiki   # once; paste the database_id into wrangler.jsonc
 bunx wrangler secret put IP_SALT      # once; any long random string, e.g. `openssl rand -hex 32`
+bunx wrangler secret put ADMIN_TOKEN  # once; the password for /admin
 bun run types
 bun run db:migrate:remote
 bun run deploy
@@ -57,7 +58,13 @@ bun run deploy
 `IP_SALT` keys the HMAC that turns client IPs into the `edits.ip` hashes; writes fail without it.
 Locally it comes from `.dev.vars` (`IP_SALT=...`, not committed).
 
-Anyone with the URL can add data. There is no rate limiting or bot check yet; see `todo.md`.
+`/admin` lists every edit, newest first, with a button that reverts it (hides what it added,
+unhides what it deleted, or restores the old values). It asks for `ADMIN_TOKEN` (also in
+`.dev.vars` locally); without that secret the admin API refuses every request.
+
+Anyone with the URL can add data. Writes are limited to 30 a minute per IP (the `WRITE_LIMIT`
+binding in `wrangler.jsonc`); there is no bot check yet, see `todo.md`. On `/admin`, filtering by
+an IP hash shows a "revert all" button that undoes everything from that IP, newest first.
 
 ## Changing the schema
 

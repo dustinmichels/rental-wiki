@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight, Download, Info, Mail, Plus } from "@lucide/vue";
+import { Check, ChevronRight, Code, Download, Info, Mail, Plus } from "@lucide/vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { allPlaces } from "./addresses";
 import { api } from "./api";
@@ -7,6 +7,7 @@ import { median } from "./areas";
 import AddressSearch from "./components/AddressSearch.vue";
 import ManagerPanel from "./components/ManagerPanel.vue";
 import MapView from "./components/MapView.vue";
+import Modal from "./components/Modal.vue";
 import ParcelPanel from "./components/ParcelPanel.vue";
 import type { Manager, ParcelSummary, Place } from "./types";
 
@@ -24,6 +25,12 @@ const managers = ref<(Manager & { buildings: number })[]>([]);
 const place = ref<Place | null>(null);
 const managerId = ref<number | null>(null);
 const about = ref(false);
+const dataInfo = ref(false);
+const privacy = [
+  "No accounts or sign-up",
+  "No cookies, ads, or analytics",
+  "IP addresses are never stored",
+];
 const list = ref<"units" | "managers" | null>(null);
 const mapView = ref<InstanceType<typeof MapView>>();
 const exportMenu = ref<HTMLDetailsElement>();
@@ -174,6 +181,9 @@ onMounted(() => {
   openFromUrl();
   loadParcels();
   loadManagers();
+  // Fetch and index the address files while idle so the first search doesn't wait on them.
+  const idle = window.requestIdleCallback ?? setTimeout; // Safari lacks requestIdleCallback
+  idle(() => allPlaces().catch(() => {}));
 });
 </script>
 
@@ -273,18 +283,75 @@ onMounted(() => {
           @open-manager="openManager"
         />
         <ManagerPanel v-else-if="managerId" :id="managerId" @open-parcel="openParcel" />
-        <section v-else-if="about" class="flex flex-col gap-2">
+        <section v-else-if="about" class="flex grow flex-col gap-2">
           <h2 class="text-xl font-bold tracking-tight text-stone-900">About Rent Wiki</h2>
           <p class="text-stone-600">
-            Landlords are free to hike rents as they please, especially when new tenants move in who
-            don't know what the previous renters paid.
+            When a lease turns over, landlords can raise the rent as much as they like, and new
+            tenants rarely know what the last ones paid.
           </p>
           <p class="text-stone-600">
-            This community-run wiki of rental history shifts the balance of power. Knowing what
-            others pay in your neighborhood, and how that has changed over time, lets you push back
-            against unfair rent hikes.
+            Rent Wiki is a shared record of what people actually pay, built by renters. See what
+            your neighbors pay and how rents have changed over time, so you can spot an unfair
+            increase and push back.
           </p>
-          <p class="text-sm text-stone-500">
+          <div class="mt-2 flex flex-col gap-2 rounded-xl border border-stone-200 bg-stone-50 p-4">
+            <a
+              href="https://github.com/dustinmichels/rental-wiki"
+              target="_blank"
+              rel="noopener"
+              class="flex items-center gap-2 font-semibold text-teal-700 hover:text-teal-900"
+            >
+              <Code class="size-5" aria-hidden="true" />
+              Open source on GitHub
+            </a>
+            <ul class="flex flex-col gap-1 text-sm text-stone-600">
+              <li v-for="item in privacy" :key="item" class="flex items-center gap-2">
+                <Check class="size-4 shrink-0 text-teal-600" aria-hidden="true" />
+                {{ item }}
+              </li>
+            </ul>
+            <button
+              type="button"
+              class="self-start text-sm text-teal-700 underline hover:text-teal-900"
+              @click="dataInfo = true"
+            >
+              How your data is handled
+            </button>
+          </div>
+          <Modal v-if="dataInfo" title="How your data is handled" @close="dataInfo = false">
+            <div class="flex flex-col gap-3 text-sm text-stone-600">
+              <p>
+                Rent Wiki runs on Cloudflare Workers and stores data in a Cloudflare D1 database.
+                There are no accounts, cookies, ads, or analytics. What gets stored:
+              </p>
+              <ul class="list-disc pl-5">
+                <li>
+                  What you enter: units, rents, bedrooms, bathrooms, management companies, and
+                  edit notes. All of it is public.
+                </li>
+                <li>
+                  A random ID kept in your browser, stored on the server only as a hash, so you can
+                  fix or delete your own entries for 24 hours.
+                </li>
+                <li>
+                  A keyed hash of your IP address in the edit log, never the address itself, so
+                  changes can be reviewed and abuse traced.
+                </li>
+                <li>The time of each change, and a log of every edit so mistakes can be undone.</li>
+              </ul>
+              <p>
+                The code is open source on
+                <a
+                  href="https://github.com/dustinmichels/rental-wiki"
+                  target="_blank"
+                  rel="noopener"
+                  class="text-teal-700 underline hover:text-teal-900"
+                  >GitHub</a
+                >, so you can check all of this yourself.
+              </p>
+            </div>
+          </Modal>
+          <p class="mt-auto pt-4 text-sm text-stone-500">
             By: Dustin Michels ·
             <a
               href="https://dustinmichels.com/"
