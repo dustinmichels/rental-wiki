@@ -1,7 +1,25 @@
 <script setup lang="ts">
+import { onMounted } from "vue";
 import { AREAS, townName } from "./areas";
 
 const base = import.meta.env.BASE_URL;
+
+// Opening an area is a full page load, so warm the browser cache for it: the area page's code
+// while idle, and an area's data once the pointer or focus reaches its link. The browser keeps
+// prefetches across the navigation (Safari ignores them), and public/_headers lets them be reused.
+onMounted(() => (window.requestIdleCallback ?? setTimeout)(() => import("./App.vue")));
+const prefetched = new Set<string>();
+function prefetch(towns: string[]) {
+  for (const file of ["area", "tracts", "blockgroups", ...towns]) {
+    if (prefetched.has(file)) continue;
+    prefetched.add(file);
+    const link = Object.assign(document.createElement("link"), {
+      rel: "prefetch",
+      href: `${base}addresses/${file}.json`,
+    });
+    document.head.append(link);
+  }
+}
 </script>
 
 <template>
@@ -21,6 +39,8 @@ const base = import.meta.env.BASE_URL;
         <li v-for="a in AREAS" :key="a.id">
           <a
             :href="`${base}${a.id}`"
+            @pointerenter="prefetch(a.towns)"
+            @focus="prefetch(a.towns)"
             class="block rounded-lg border border-stone-200 bg-white p-4 hover:border-teal-700 hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-teal-700"
           >
             <span class="font-semibold text-stone-900">{{ a.name }}</span>

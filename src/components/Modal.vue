@@ -4,7 +4,7 @@ import { onMounted, useTemplateRef } from "vue";
 
 // Native modal dialog, open while mounted: render it with v-if and drop it on `close` (Esc or X).
 // Esc stops here so App.vue's Escape handler doesn't also close the panel behind it.
-defineProps<{ title: string }>();
+defineProps<{ title: string; wide?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const dialog = useTemplateRef("dialog");
 onMounted(() => dialog.value!.showModal());
@@ -13,7 +13,8 @@ onMounted(() => dialog.value!.showModal());
 <template>
   <dialog
     ref="dialog"
-    class="m-auto w-[min(30rem,calc(100vw-2rem))] rounded-2xl p-5 text-stone-900 shadow-xl backdrop:bg-stone-900/40"
+    :class="wide ? 'w-[min(48rem,calc(100vw-2rem))]' : 'w-[min(30rem,calc(100vw-2rem))]'"
+    class="m-auto rounded-2xl p-5 text-stone-900 shadow-xl backdrop:bg-stone-900/40"
     @close="emit('close')"
     @keydown.esc.stop
   >

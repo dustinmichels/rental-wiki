@@ -28,6 +28,17 @@ const FULL: Record<string, string | string[]> = {
 
 const words = (s: string) => s.toLowerCase().match(/[a-z0-9]+/g) ?? [];
 
+// Indexes in slices, yielding between them: Boston's ~100k rows would otherwise block input for
+// one long task (~0.1 s on a laptop, several times that on a phone).
+async function indexInSlices(rows: Row[]): Promise<Entry[]> {
+  const out: Entry[] = [];
+  for (let i = 0; i < rows.length; i += 4000) {
+    if (i) await new Promise((r) => setTimeout(r));
+    out.push(...index(rows.slice(i, i + 4000)));
+  }
+  return out;
+}
+
 export function index(rows: Row[]): Entry[] {
   return rows.map(({ lat, lng, ...row }) => {
     // House numbers look like "8", "375A" or "8-12" (a building spanning several numbers).
@@ -82,7 +93,7 @@ export function match(entries: Entry[], q: string, limit: number): Place[] {
 type Town = { town: string; places: string[] };
 const files = new Map<string, Promise<unknown>>();
 
-function load<J, T>(path: string, parse: (json: J) => T): Promise<T> {
+function load<J, T>(path: string, parse: (json: J) => T | Promise<T>): Promise<T> {
   let file = files.get(path);
   if (!file) {
     file = fetch(`${import.meta.env.BASE_URL}addresses/${path}`)
@@ -113,7 +124,7 @@ export async function searchAddresses(
   const found: Entry[][] = [];
   await Promise.all(
     (named.length ? named : files).map(async ({ town }, i) => {
-      found[i] = await load(`${town}.json`, index);
+      found[i] = await load(`${town}.json`, indexInSlices);
       onResults(match(found.flat(), q, limit)); // flat() skips towns still loading
     }),
   );
@@ -121,7 +132,7 @@ export async function searchAddresses(
 
 // Every parcel in the given towns.
 export const places = async (towns: string[]): Promise<Place[]> =>
-  (await Promise.all(towns.map((t) => load(`${t}.json`, index)))).flat();
+  (await Promise.all(towns.map((t) => load(`${t}.json`, indexInSlices)))).flat();
 
 // Census tracts or block groups around the towns, for the zoomed-out map.
 export const censusAreas = (level: "tracts" | "blockgroups") =>

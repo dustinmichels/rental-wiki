@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import "maplibre-gl/dist/maplibre-gl.css";
 import {
   type GeoJSONSource,
   Map as MapLibre,

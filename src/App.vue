@@ -21,12 +21,11 @@ const dataYears = ref<number[]>([]);
 const years = computed(() => [...new Set([thisYear, ...dataYears.value])].sort((a, b) => b - a));
 const parcels = ref<ParcelSummary[]>([]);
 const managers = ref<(Manager & { buildings: number })[]>([]);
-// At most one of these is set: the sidebar shows that building, company, page or full list,
-// else the home summary.
+// At most one of these is set: the sidebar shows that building, company or full list, else the
+// home summary.
 const place = ref<Place | null>(null);
 const managerId = ref<number | null>(null);
-const about = ref(false);
-const aboutModal = ref(false); // mobile: About opens over the map instead of in the sidebar
+const aboutModal = ref(false);
 const list = ref<"units" | "managers" | null>(null);
 const mapView = ref<InstanceType<typeof MapView>>();
 const exportMenu = ref<HTMLDetailsElement>();
@@ -90,7 +89,6 @@ const loadManagers = async () => (managers.value = await api<typeof managers.val
 
 function openPlace(p: Place) {
   managerId.value = null;
-  about.value = false;
   list.value = null;
   place.value = p;
   mapView.value?.show(p.pos);
@@ -111,7 +109,6 @@ async function openParcel(id: string) {
 
 function openManager(id: number) {
   place.value = null;
-  about.value = false;
   list.value = null;
   managerId.value = id;
 }
@@ -119,13 +116,7 @@ function openManager(id: number) {
 function home() {
   place.value = null;
   managerId.value = null;
-  about.value = false;
   list.value = null;
-}
-
-function openAbout() {
-  home();
-  about.value = true;
 }
 
 function openList(which: "units" | "managers") {
@@ -140,8 +131,9 @@ async function addData() {
   document.getElementById("address-search")?.focus();
 }
 
-// The area is the path; the open building, company, page or list live in the query
-// (?parcel=…, ?manager=…, ?about, ?list=…) so they can be shared and back/forward work.
+// The area is the path; the open building, company or list live in the query
+// (?parcel=…, ?manager=…, ?list=…) so they can be shared and back/forward work. A bare ?about
+// opens the About modal on top of whichever of those is shown.
 function urlState() {
   const q = new URLSearchParams(location.search);
   const list = q.get("list");
@@ -149,46 +141,45 @@ function urlState() {
     area: areaFromPath(location.pathname),
     parcel: q.get("parcel"),
     manager: Number(q.get("manager")) || null,
-    about: q.has("about"),
     list: list === "units" || list === "managers" ? (list as "units" | "managers") : null,
+    about: q.has("about"),
   };
 }
 
 function openFromUrl() {
-  const { area: a, parcel, manager, about, list } = urlState();
+  const { area: a, parcel, manager, list, about } = urlState();
   if (!a) return location.reload(); // Back to the home page, which main.ts mounts
   area.value = a;
   if (parcel) openParcel(parcel);
   else if (manager) openManager(manager);
-  else if (about) openAbout();
   else if (list) openList(list);
   else home();
+  aboutModal.value = about;
 }
 
 watch(
-  [area, () => place.value?.id ?? null, managerId, about, list],
-  ([area, parcel, manager, about, list]) => {
+  [area, () => place.value?.id ?? null, managerId, list, aboutModal],
+  ([area, parcel, manager, list, about]) => {
     const now = urlState();
     if (
       area === now.area &&
       parcel === now.parcel &&
       manager === now.manager &&
-      about === now.about &&
-      list === now.list
+      list === now.list &&
+      about === now.about
     )
       return;
     const page = parcel
       ? `parcel=${parcel}`
       : manager
         ? `manager=${manager}`
-        : about
-          ? "about"
-          : list
-            ? `list=${list}`
-            : "";
+        : list
+          ? `list=${list}`
+          : "";
     const url = new URL(location.href);
     url.pathname = `/${area.id}`;
-    url.search = page && `?${page}`;
+    const search = [page, about && "about"].filter(Boolean).join("&");
+    url.search = search && `?${search}`;
     // A building link that only gained its area replaces the entry, so Back doesn't reopen it.
     if (parcel && parcel === now.parcel) history.replaceState(null, "", url);
     else history.pushState(null, "", url);
@@ -238,7 +229,9 @@ onMounted(() => {
       </h1>
       <div class="ml-auto flex min-w-0 items-center gap-2 md:ml-0">
         <select v-model="area" aria-label="Area" class="field w-auto min-w-0" @change="home">
-          <option v-for="a in AREAS" :key="a.name" :value="a">{{ a.name }}</option>
+          <option v-for="a in AREAS" :key="a.name" :value="a">
+            {{ a.name }}
+          </option>
         </select>
         <select v-model="year" aria-label="Year" class="field w-auto">
           <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
@@ -264,7 +257,7 @@ onMounted(() => {
           </button>
         </div>
       </details>
-      <Modal v-if="aboutModal" title="About Rent Wiki" @close="aboutModal = false">
+      <Modal v-if="aboutModal" title="About Rent Wiki" wide @close="aboutModal = false">
         <div class="flex flex-col gap-2"><AboutContent /></div>
       </Modal>
       <div class="hidden items-center justify-self-end md:flex">
@@ -293,7 +286,7 @@ onMounted(() => {
         <button
           type="button"
           class="flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800"
-          @click="openAbout"
+          @click="aboutModal = true"
         >
           <Info class="size-4" aria-hidden="true" />
           About
@@ -321,7 +314,7 @@ onMounted(() => {
           </a>
         </div>
         <button
-          v-if="place || managerId || about || list"
+          v-if="place || managerId || list"
           class="-ml-3 mb-2 self-start rounded-full px-3 py-1.5 text-base font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800"
           @click="home"
         >
@@ -339,13 +332,10 @@ onMounted(() => {
           @open-manager="openManager"
         />
         <ManagerPanel v-else-if="managerId" :id="managerId" @open-parcel="openParcel" />
-        <section v-else-if="about" class="flex grow flex-col gap-2">
-          <h2 class="text-xl font-bold tracking-tight text-stone-900">About Rent Wiki</h2>
-          <AboutContent />
-        </section>
         <section v-else-if="list === 'units'">
           <h2 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
-            {{ unitCount }} {{ unitCount === 1 ? "unit" : "units" }} listed for {{ year }}
+            {{ unitCount }} {{ unitCount === 1 ? "unit" : "units" }} listed for
+            {{ year }}
           </h2>
           <ul class="flex flex-col">
             <li v-for="p in areaParcels" :key="p.id">
@@ -365,7 +355,8 @@ onMounted(() => {
         <section v-else-if="list === 'managers'">
           <h2 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
             {{ managers.length }}
-            {{ managers.length === 1 ? "management company" : "management companies" }} listed
+            {{ managers.length === 1 ? "management company" : "management companies" }}
+            listed
           </h2>
           <ul class="flex flex-col">
             <li v-for="m in managers" :key="m.id">
@@ -407,7 +398,8 @@ onMounted(() => {
               @click="openList('managers')"
             >
               {{ managers.length }}
-              {{ managers.length === 1 ? "management company" : "management companies" }} listed
+              {{ managers.length === 1 ? "management company" : "management companies" }}
+              listed
               <ChevronRight class="size-5 shrink-0 text-stone-400" aria-hidden="true" />
             </button>
           </nav>
@@ -417,7 +409,9 @@ onMounted(() => {
             </h2>
             <dl class="flex flex-col gap-2">
               <div v-for="c in cities" :key="c.city">
-                <dt class="mb-0.5 text-sm font-medium text-stone-700">{{ c.city }}</dt>
+                <dt class="mb-0.5 text-sm font-medium text-stone-700">
+                  {{ c.city }}
+                </dt>
                 <dd
                   v-for="(y, i) in c.years"
                   :key="y.year"

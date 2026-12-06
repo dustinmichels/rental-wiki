@@ -2,3 +2,7 @@
 # `bun run addresses` is rerun and deployed, so browsers may reuse them for a day without asking.
 /addresses/*
   Cache-Control: public, max-age=86400
+
+# Vite's build output has content hashes in its file names, so a cached copy never goes stale.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

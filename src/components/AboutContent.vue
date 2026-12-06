@@ -3,7 +3,7 @@ import { Check, Code, Mail } from "@lucide/vue";
 import { ref } from "vue";
 import Modal from "./Modal.vue";
 
-// The About page body, shown in the sidebar on desktop and in a modal on mobile.
+// The About body, shown in the About modal.
 const dataInfo = ref(false);
 const privacy = [
   "No accounts or sign-up",
