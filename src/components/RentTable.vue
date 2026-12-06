@@ -11,7 +11,9 @@ import Modal from "./Modal.vue";
 const props = defineProps<{ unit: Unit }>();
 const emit = defineEmits<{ update: [detail: ParcelDetail] }>();
 
-const newDate = ref("");
+// A date input can't hold a year alone, so prefill Jan 1 of this year; the user edits month and day.
+const defaultDate = `${new Date().getFullYear()}-01-01`;
+const newDate = ref(defaultDate);
 const newAmount = ref("");
 const error = ref("");
 const busy = ref(false);
@@ -103,7 +105,7 @@ async function add() {
   if (props.unit.rents.some((r) => r.date === date))
     return void (error.value = `There is already a rent for ${date} above.`);
   if (await run(() => put(date, parseAmount(newAmount.value)))) {
-    newDate.value = "";
+    newDate.value = defaultDate;
     newAmount.value = "";
   }
 }
