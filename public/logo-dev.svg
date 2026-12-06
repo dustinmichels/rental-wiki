@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="8" fill="#0f766e"/>
+  <path fill="#fff" d="M16 5 4.5 14.5h3V27h17V14.5h3z"/>
+  <!-- "dev" flag with notched tail, marks the local dev server -->
+  <path fill="#f97316" stroke="#fff" stroke-width="1.5" d="M1 17h30l-3 7 3 7H1z"/>
+  <text x="15" y="28.5" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="800" fill="#fff">dev</text>
+</svg>

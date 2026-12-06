@@ -58,6 +58,7 @@ async function find() {
   <div class="flex flex-col gap-1.5">
     <div class="relative">
       <input
+        id="address-search"
         v-model="address"
         class="field"
         role="combobox"

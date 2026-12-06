@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { and, asc, count, desc, eq, sql } from "drizzle-orm";
 import { getDb, type Db } from "./db";
-import { edits, managers, parcels, rents, units } from "./db/schema";
+import { edits, managers, parcels, rents, unlabelledRoom, units } from "./db/schema";
 
 // Anonymous wiki: no login. Anyone may add data. Whoever added a unit or rent may change or delete
 // it for 24 hours; after that it is read-only and can only be flagged. Every write is logged in
@@ -39,8 +39,9 @@ const locked = () =>
     { status: 403 },
   );
 
-// "Unit 2", "Apt 2", "#2" → "2".
-const unitName = (v: unknown) => str(v, 30)?.replace(/^(unit|apt\.?|apartment|#)\s*/i, "") || null;
+// "Unit 2", "Apt 2", "#2" → "2". Blank ("") = the whole building.
+const unitName = (v: unknown) =>
+  str(v ?? "", 30)?.replace(/^(unit|apt\.?|apartment|#)\s*/i, "") ?? null;
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const hex = (b: ArrayBuffer) =>
@@ -159,7 +160,9 @@ async function detail(db: Db, id: string, owner: string | null) {
     individual: parcel?.individual ?? false,
     units: unitRows.map((u) => ({
       id: u.id,
+      kind: u.kind,
       name: u.name,
+      room: u.room,
       bedrooms: u.bedrooms,
       bathrooms: u.bathrooms,
       mine: mine(u, owner),
@@ -170,39 +173,65 @@ async function detail(db: Db, id: string, owner: string | null) {
   };
 }
 
-// Parcels with at least one unit, for the map and the "recently added" list. `perPerson` holds
-// each unit's latest rent split per bedroom (studio = 1 person), skipping units without a bedroom
-// count; the map takes medians over them per census area (src/areas.ts).
+// Parcels with a rent starting in `?year=` (default: this year), for the map and the "recently
+// added" list. `units` counts units with such a rent; `perPerson` holds each one's latest rent that
+// year split per bedroom (studio = 1 person; a room's rent is already per person), skipping units
+// without a bedroom count; the map takes medians over them per census area (src/areas.ts).
 app.get("/parcels", async (c) => {
   const db = getDb(c.env.DB);
+  const year = /^\d{4}$/.test(c.req.query("year") ?? "")
+    ? c.req.query("year")!
+    : String(new Date().getFullYear());
+  const inYear = sql`substr(${rents.date}, 1, 4) = ${year}`;
   const rows = await db
     .select({
       id: parcels.id,
       label: parcels.label,
       lat: parcels.lat,
       lng: parcels.lng,
-      units: count(units.id),
+      units: sql<number>`count(DISTINCT ${units.id})`,
     })
     .from(parcels)
     .innerJoin(units, eq(units.parcelId, parcels.id))
-    .where(eq(units.hidden, false))
+    .innerJoin(rents, eq(rents.unitId, units.id))
+    .where(and(eq(units.hidden, false), eq(rents.hidden, false), inYear))
     .groupBy(parcels.id)
     .orderBy(desc(sql`max(${units.createdAt})`));
   const latest = await db
-    .select({ parcelId: units.parcelId, amount: rents.amount, bedrooms: units.bedrooms })
+    .select({
+      parcelId: units.parcelId,
+      amount: rents.amount,
+      bedrooms: units.bedrooms,
+      kind: units.kind,
+    })
     .from(rents)
     .innerJoin(units, eq(units.id, rents.unitId))
     .where(
-      sql`${units.bedrooms} IS NOT NULL AND ${units.hidden} = 0 AND ${rents.hidden} = 0 AND ${rents.date} = (SELECT max(r2.date) FROM rents r2 WHERE r2.unitId = ${rents.unitId} AND r2.hidden = 0)`,
+      sql`(${units.bedrooms} IS NOT NULL OR ${units.kind} = 'room') AND ${units.hidden} = 0 AND ${rents.hidden} = 0 AND ${rents.date} = (SELECT max(r2.date) FROM rents r2 WHERE r2.unitId = ${rents.unitId} AND r2.hidden = 0 AND substr(r2.date, 1, 4) = ${year})`,
     );
   const byParcel = Map.groupBy(latest, (r) => r.parcelId);
   return c.json(
     rows.map((p) => ({
       ...p,
       perPerson:
-        byParcel.get(p.id)?.map((r) => Math.round(r.amount / Math.max(r.bedrooms!, 1))) ?? [],
+        byParcel
+          .get(p.id)
+          ?.map((r) =>
+            r.kind === "room" ? r.amount : Math.round(r.amount / Math.max(r.bedrooms!, 1)),
+          ) ?? [],
     })),
   );
+});
+
+// Years with at least one visible rent, newest first, for the year filter.
+app.get("/years", async (c) => {
+  const rows = await getDb(c.env.DB)
+    .selectDistinct({ year: sql<string>`substr(${rents.date}, 1, 4)` })
+    .from(rents)
+    .innerJoin(units, eq(units.id, rents.unitId))
+    .where(and(eq(units.hidden, false), eq(rents.hidden, false)))
+    .orderBy(desc(sql`1`));
+  return c.json(rows.map((r) => Number(r.year)));
 });
 
 app.get("/parcels/:id", async (c) =>
@@ -220,7 +249,9 @@ app.get("/export/:format{csv|geojson}", async (c) => {
       lng: parcels.lng,
       manager: managers.name,
       individual_landlord: parcels.individual,
+      kind: units.kind,
       unit: units.name,
+      room: units.room,
       bedrooms: units.bedrooms,
       bathrooms: units.bathrooms,
       date: rents.date,
@@ -231,7 +262,7 @@ app.get("/export/:format{csv|geojson}", async (c) => {
     .innerJoin(parcels, eq(parcels.id, units.parcelId))
     .leftJoin(managers, eq(managers.id, parcels.managerId))
     .where(and(eq(units.hidden, false), eq(rents.hidden, false)))
-    .orderBy(asc(parcels.label), asc(units.name), asc(rents.date));
+    .orderBy(asc(parcels.label), asc(units.name), asc(units.room), asc(rents.date));
   const format = c.req.param("format");
   c.header("Content-Disposition", `attachment; filename="rents.${format}"`);
   if (format === "geojson") {
@@ -284,6 +315,7 @@ app.put("/parcels/:id/manager", async (c) => {
 });
 
 // Re-adding a hidden unit's name brings it back, as a new unit owned by whoever re-added it.
+// Houses and units need a bedroom count (units also a number); rooms need nothing.
 app.post("/parcels/:id/units", async (c) => {
   const id = c.req.param("id");
   if (!PARCEL_ID.test(id)) return c.json({ error: "not found" }, 404);
@@ -291,28 +323,52 @@ app.post("/parcels/:id/units", async (c) => {
   const ip = await ipOf(c);
   const owner = await ownerOf(c);
   const b = await body(c);
-  const name = unitName(b.name);
-  if (!name) return bad("Unit name is required (max 30 characters)");
-  const { bedrooms, bathrooms } = b;
-  if (!Number.isInteger(bedrooms) || (bedrooms as number) < 0 || (bedrooms as number) > 20)
-    return bad("Bedrooms must be a whole number from 0 (studio) to 20");
-  const baths = bathrooms as number;
-  if (typeof baths !== "number" || !Number.isInteger(baths * 2) || baths < 0 || baths > 20)
-    return bad("Bathrooms must be a number from 0 to 20, in halves (e.g. 1.5)");
+  const kind = (["house", "unit", "room"] as const).find((k) => k === b.kind);
+  if (!kind) return bad("Pick house, unit or room");
+  const name = kind === "house" ? "" : unitName(b.name);
+  if (name == null) return bad("Unit number must be at most 30 characters");
+  if (kind === "unit" && !name) return bad("Unit number is required");
+  const room = kind === "room" ? str(b.room ?? "", 30) : "";
+  if (room == null) return bad("Room must be at most 30 characters");
+  // A room is one bedroom with a shared bath, so its size isn't asked and stays null.
+  const values = { kind, bedrooms: null as number | null, bathrooms: null as number | null, owner };
+  if (kind !== "room") {
+    const { bedrooms, bathrooms } = b;
+    if (!Number.isInteger(bedrooms) || (bedrooms as number) < 0 || (bedrooms as number) > 20)
+      return bad("Bedrooms must be a whole number from 0 (studio) to 20");
+    const baths = bathrooms as number | null | undefined;
+    if (
+      baths != null &&
+      (typeof baths !== "number" || !Number.isInteger(baths * 2) || baths < 0 || baths > 20)
+    )
+      return bad("Bathrooms must be a number from 0 to 20, in halves (e.g. 1.5)");
+    values.bedrooms = bedrooms as number;
+    values.bathrooms = baths ?? null;
+  }
   const err = await ensureParcel(db, id, b);
   if (err) return bad(err);
-  const values = { bedrooms: bedrooms as number, bathrooms: baths, owner };
   const [row] = await db
     .insert(units)
-    .values({ parcelId: id, name, ...values })
+    .values({ parcelId: id, name, room, ...values })
     .onConflictDoUpdate({
-      target: [units.parcelId, units.name],
+      target: [units.parcelId, units.name, units.room],
+      targetWhere: unlabelledRoom,
       set: { ...values, hidden: false, createdAt: new Date() },
       setWhere: eq(units.hidden, true),
     })
     .returning();
-  if (!row) return bad(`Unit ${name} already exists`);
-  await log(db, ip, "unit", row.id, "create", null, { parcelId: id, name, bedrooms, bathrooms });
+  if (!row)
+    return bad(
+      `${room ? `Room ${room}` : name ? `Unit ${name}` : "The whole house"} already exists`,
+    );
+  await log(db, ip, "unit", row.id, "create", null, {
+    parcelId: id,
+    kind,
+    name,
+    room,
+    bedrooms: values.bedrooms,
+    bathrooms: values.bathrooms,
+  });
   return c.json(await detail(db, id, owner), 201);
 });
 

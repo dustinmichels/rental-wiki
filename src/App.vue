@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { Download, Info, Mail } from "@lucide/vue";
-import { computed, onMounted, ref, watch } from "vue";
+import { ChevronRight, Download, Info, Mail, Plus } from "@lucide/vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { allPlaces } from "./addresses";
 import { api } from "./api";
+import { median } from "./areas";
 import AddressSearch from "./components/AddressSearch.vue";
 import ManagerPanel from "./components/ManagerPanel.vue";
 import MapView from "./components/MapView.vue";
@@ -11,12 +12,19 @@ import type { Manager, ParcelSummary, Place } from "./types";
 
 const base = import.meta.env.BASE_URL;
 
+// The list and map show only rents starting in this year.
+const thisYear = new Date().getFullYear();
+const year = ref(thisYear);
+const dataYears = ref<number[]>([]);
+const years = computed(() => [...new Set([thisYear, ...dataYears.value])].sort((a, b) => b - a));
 const parcels = ref<ParcelSummary[]>([]);
 const managers = ref<(Manager & { buildings: number })[]>([]);
-// At most one of these is set: the sidebar shows that building or company, else the home list.
+// At most one of these is set: the sidebar shows that building, company, page or full list,
+// else the home summary.
 const place = ref<Place | null>(null);
 const managerId = ref<number | null>(null);
 const about = ref(false);
+const list = ref<"units" | "managers" | null>(null);
 const mapView = ref<InstanceType<typeof MapView>>();
 const exportMenu = ref<HTMLDetailsElement>();
 
@@ -33,13 +41,46 @@ function contact() {
 }
 
 const pin = computed(() => place.value?.pos ?? null);
+const unitCount = computed(() => parcels.value.reduce((n, p) => n + p.units, 0));
 
-const loadParcels = async () => (parcels.value = await api<ParcelSummary[]>("parcels"));
+// Median per-person rent per city for the selected and previous year; `pct` scales the bars to
+// the highest.
+const cities = computed(() => {
+  const stats = (rows: ParcelSummary[], city: string) => {
+    const rents = rows.filter((p) => p.label.endsWith(`, ${city}`)).flatMap((p) => p.perPerson);
+    return { count: rents.length, median: rents.length ? median(rents) : 0 };
+  };
+  const rows = ["Somerville", "Cambridge", "Medford"].map((city) => ({
+    city,
+    years: [
+      { year: year.value, ...stats(parcels.value, city) },
+      { year: year.value - 1, ...stats(prevParcels.value, city) },
+    ],
+  }));
+  const max = Math.max(1, ...rows.flatMap((r) => r.years.map((y) => y.median)));
+  return rows.map((r) => ({
+    ...r,
+    years: r.years.map((y) => ({ ...y, pct: (y.median / max) * 100 })),
+  }));
+});
+const prevParcels = ref<ParcelSummary[]>([]); // the year before `year`, for the charts
+const loadParcels = async () => {
+  const y = year.value;
+  const [rows, prev] = await Promise.all([
+    api<ParcelSummary[]>(`parcels?year=${y}`),
+    api<ParcelSummary[]>(`parcels?year=${y - 1}`),
+  ]);
+  // drop answers for a year no longer selected
+  if (y === year.value) [parcels.value, prevParcels.value] = [rows, prev];
+  dataYears.value = await api<number[]>("years");
+};
+watch(year, loadParcels);
 const loadManagers = async () => (managers.value = await api<typeof managers.value>("managers"));
 
 function openPlace(p: Place) {
   managerId.value = null;
   about.value = false;
+  list.value = null;
   place.value = p;
   mapView.value?.show(p.pos);
 }
@@ -52,6 +93,7 @@ async function openParcel(id: string) {
 function openManager(id: number) {
   place.value = null;
   about.value = false;
+  list.value = null;
   managerId.value = id;
 }
 
@@ -59,36 +101,52 @@ function home() {
   place.value = null;
   managerId.value = null;
   about.value = false;
+  list.value = null;
 }
 
 function openAbout() {
-  place.value = null;
-  managerId.value = null;
+  home();
   about.value = true;
 }
 
-// The open building, company, or about page lives in the URL (?parcel=…, ?manager=…, ?about)
-// so it can be shared and back/forward work.
+function openList(which: "units" | "managers") {
+  home();
+  list.value = which;
+}
+
+// Back to the home list with the address search focused: rents are added from a building's page.
+async function addData() {
+  home();
+  await nextTick();
+  document.getElementById("address-search")?.focus();
+}
+
+// The open building, company, page or list lives in the URL (?parcel=…, ?manager=…, ?about,
+// ?list=…) so it can be shared and back/forward work.
 const urlState = () => {
   const q = new URLSearchParams(location.search);
+  const list = q.get("list");
   return {
     parcel: q.get("parcel"),
     manager: Number(q.get("manager")) || null,
     about: q.has("about"),
+    list: list === "units" || list === "managers" ? (list as "units" | "managers") : null,
   };
 };
 
 function openFromUrl() {
-  const { parcel, manager, about } = urlState();
+  const { parcel, manager, about, list } = urlState();
   if (parcel) openParcel(parcel);
   else if (manager) openManager(manager);
   else if (about) openAbout();
+  else if (list) openList(list);
   else home();
 }
 
-watch([() => place.value?.id ?? null, managerId, about], ([parcel, manager, about]) => {
+watch([() => place.value?.id ?? null, managerId, about, list], ([parcel, manager, about, list]) => {
   const now = urlState();
-  if (parcel === now.parcel && manager === now.manager && about === now.about) return;
+  if (parcel === now.parcel && manager === now.manager && about === now.about && list === now.list)
+    return;
   const url = new URL(location.href);
   url.search = parcel
     ? `?parcel=${parcel}`
@@ -96,7 +154,9 @@ watch([() => place.value?.id ?? null, managerId, about], ([parcel, manager, abou
       ? `?manager=${manager}`
       : about
         ? "?about"
-        : "";
+        : list
+          ? `?list=${list}`
+          : "";
   history.pushState(null, "", url);
 });
 
@@ -141,8 +201,8 @@ onMounted(() => {
       </h1>
       <p class="hidden text-center text-sm leading-tight text-balance md:block">
         <span class="text-stone-500">
-          Anonymously share what you pay in rent, to build transparency and tenant power. Currently
-          limited to Somerville, Cambridge, and Medford, MA.
+          Anonymously share what you pay in rent, to build transparency and tenant power.
+          <em>Currently serving Somerville, Cambridge, and Medford, MA.</em>
         </span>
       </p>
       <div class="ml-auto flex items-center justify-self-end">
@@ -180,11 +240,23 @@ onMounted(() => {
     </header>
     <main class="flex min-h-0 flex-1 flex-col md:flex-row">
       <aside
-        class="order-2 min-h-0 flex-1 overflow-y-auto border-t border-stone-200 bg-white p-5 md:order-1 md:w-md md:flex-none md:border-t-0 md:border-r"
+        class="order-2 flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-stone-200 bg-white p-5 md:order-1 md:w-md md:flex-none md:border-t-0 md:border-r"
       >
+        <div class="mb-4 flex items-center justify-between gap-3">
+          <label class="flex items-center gap-2 text-sm font-medium text-stone-700">
+            Year
+            <select v-model="year" class="field w-auto">
+              <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
+            </select>
+          </label>
+          <button type="button" class="btn" @click="addData">
+            <Plus class="size-4" aria-hidden="true" />
+            Add data
+          </button>
+        </div>
         <button
-          v-if="place || managerId || about"
-          class="-ml-3 mb-3 rounded-full px-4 py-2 text-base font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800"
+          v-if="place || managerId || about || list"
+          class="-ml-3 mb-3 self-start rounded-full px-4 py-2 text-base font-medium text-stone-600 hover:bg-teal-50 hover:text-teal-800"
           @click="home"
         >
           ← All buildings
@@ -235,7 +307,47 @@ onMounted(() => {
             Contact
           </button>
         </section>
-        <div v-else class="flex flex-col gap-6">
+        <section v-else-if="list === 'units'">
+          <h2 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
+            {{ unitCount }} {{ unitCount === 1 ? "unit" : "units" }} listed for {{ year }}
+          </h2>
+          <ul class="flex flex-col gap-1">
+            <li v-for="p in parcels" :key="p.id">
+              <button
+                type="button"
+                class="flex w-full justify-between gap-3 rounded-xl px-3 py-2 text-left hover:bg-stone-50 hover:text-teal-800"
+                @click="openParcel(p.id)"
+              >
+                <span class="truncate font-medium">{{ p.label }}</span>
+                <span class="shrink-0 text-sm text-stone-500">
+                  {{ p.units }} {{ p.units === 1 ? "unit" : "units" }}
+                </span>
+              </button>
+            </li>
+          </ul>
+        </section>
+        <section v-else-if="list === 'managers'">
+          <h2 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
+            {{ managers.length }}
+            {{ managers.length === 1 ? "management company" : "management companies" }} listed
+          </h2>
+          <ul class="flex flex-col gap-1">
+            <li v-for="m in managers" :key="m.id">
+              <button
+                type="button"
+                class="flex w-full justify-between gap-3 rounded-xl px-3 py-2 text-left hover:bg-stone-50 hover:text-teal-800"
+                @click="openManager(m.id)"
+              >
+                <span class="truncate font-medium">{{ m.name }}</span>
+                <span class="shrink-0 text-sm text-stone-500">
+                  {{ m.buildings }}
+                  {{ m.buildings === 1 ? "building" : "buildings" }}
+                </span>
+              </button>
+            </li>
+          </ul>
+        </section>
+        <div v-else class="flex flex-1 flex-col gap-6">
           <section class="flex flex-col gap-2">
             <h2 class="text-2xl font-bold tracking-tight text-stone-900">Find your building</h2>
             <p class="text-sm text-stone-500">
@@ -243,45 +355,56 @@ onMounted(() => {
             </p>
             <AddressSearch @pick="openPlace" />
           </section>
-          <section>
-            <h2 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
-              {{ parcels.length }}
-              {{ parcels.length === 1 ? "building" : "buildings" }} with rents
+          <nav class="flex flex-col gap-1">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left font-medium hover:bg-stone-50 hover:text-teal-800"
+              @click="openList('units')"
+            >
+              {{ unitCount }} {{ unitCount === 1 ? "unit" : "units" }} listed for {{ year }}
+              <ChevronRight class="size-5 shrink-0 text-stone-400" aria-hidden="true" />
+            </button>
+            <button
+              v-if="managers.length"
+              type="button"
+              class="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left font-medium hover:bg-stone-50 hover:text-teal-800"
+              @click="openList('managers')"
+            >
+              {{ managers.length }}
+              {{ managers.length === 1 ? "management company" : "management companies" }} listed
+              <ChevronRight class="size-5 shrink-0 text-stone-400" aria-hidden="true" />
+            </button>
+          </nav>
+          <section class="mt-auto rounded-2xl bg-stone-50 p-4 ring-1 ring-stone-200">
+            <h2 class="mb-3 text-xs font-semibold tracking-wider text-stone-400 uppercase">
+              Median rent per person
             </h2>
-            <ul class="flex flex-col gap-1">
-              <li v-for="p in parcels" :key="p.id">
-                <button
-                  type="button"
-                  class="flex w-full justify-between gap-3 rounded-xl px-3 py-2 text-left hover:bg-stone-50 hover:text-teal-800"
-                  @click="openParcel(p.id)"
+            <dl class="flex flex-col gap-3">
+              <div v-for="c in cities" :key="c.city">
+                <dt class="mb-1 text-sm font-medium text-stone-700">{{ c.city }}</dt>
+                <dd
+                  v-for="(y, i) in c.years"
+                  :key="y.year"
+                  class="flex items-center gap-2 text-xs text-stone-500"
                 >
-                  <span class="truncate font-medium">{{ p.label }}</span>
-                  <span class="shrink-0 text-sm text-stone-500">
-                    {{ p.units }} {{ p.units === 1 ? "unit" : "units" }}
+                  <span class="w-8 shrink-0">{{ y.year }}</span>
+                  <span class="h-2.5 flex-1 rounded-full bg-stone-200">
+                    <span
+                      class="block h-full rounded-full"
+                      :class="i ? 'bg-teal-300' : 'bg-teal-600'"
+                      :style="{ width: `${y.pct}%` }"
+                    />
                   </span>
-                </button>
-              </li>
-            </ul>
-          </section>
-          <section v-if="managers.length">
-            <h2 class="mb-2 text-xs font-semibold tracking-wider text-stone-400 uppercase">
-              Management companies
-            </h2>
-            <ul class="flex flex-col gap-1">
-              <li v-for="m in managers" :key="m.id">
-                <button
-                  type="button"
-                  class="flex w-full justify-between gap-3 rounded-xl px-3 py-2 text-left hover:bg-stone-50 hover:text-teal-800"
-                  @click="openManager(m.id)"
-                >
-                  <span class="truncate font-medium">{{ m.name }}</span>
-                  <span class="shrink-0 text-sm text-stone-500">
-                    {{ m.buildings }}
-                    {{ m.buildings === 1 ? "building" : "buildings" }}
+                  <span class="w-28 shrink-0 text-right">
+                    <template v-if="y.count">
+                      ${{ y.median.toLocaleString("en-US") }} · {{ y.count }}
+                      {{ y.count === 1 ? "unit" : "units" }}
+                    </template>
+                    <template v-else>No rents yet</template>
                   </span>
-                </button>
-              </li>
-            </ul>
+                </dd>
+              </div>
+            </dl>
           </section>
         </div>
       </aside>

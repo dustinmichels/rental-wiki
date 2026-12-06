@@ -40,6 +40,8 @@ export const parcels = sqliteTable("parcels", {
   createdAt: createdAt(),
 });
 
+export const unlabelledRoom = sql`NOT (kind = 'room' AND room = '')`;
+
 export const units = sqliteTable(
   "units",
   {
@@ -47,17 +49,24 @@ export const units = sqliteTable(
     parcelId: text()
       .notNull()
       .references(() => parcels.id),
+    // house: the whole building (name ""). unit: an apartment. room: one bedroom with a shared
+    // bath rented on its own, inside unit `name` ("" = in a house); its rent is per person.
+    kind: text({ enum: ["house", "unit", "room"] })
+      .notNull()
+      .default("unit"),
     name: text().notNull(),
-    // Required for new units; null only for rows added before these columns existed.
+    room: text().notNull().default(""), // optional room label, rooms only
+    // Asked for houses and units only; null for rooms and for rows from before they were asked.
     bedrooms: integer(), // 0 = studio
-    bathrooms: real(), // halves allowed, e.g. 1.5
+    bathrooms: real(), // optional; halves allowed, e.g. 1.5
     // SHA-256 of the creator's browser token (src/api.ts); they may change or delete the row for
     // 24 hours, after which it can only be flagged. Null for rows from before tokens.
     owner: text(),
     hidden: hidden(),
     createdAt: createdAt(),
   },
-  (t) => [unique().on(t.parcelId, t.name)],
+  // Unlabelled rooms can repeat: several tenants may each rent a room in the same place.
+  (t) => [uniqueIndex("units_identity").on(t.parcelId, t.name, t.room).where(unlabelledRoom)],
 );
 
 // One rent per unit per start date ("YYYY-MM-DD"), in whole dollars.

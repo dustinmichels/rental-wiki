@@ -12,7 +12,10 @@ const emit = defineEmits<{ changed: []; managersChanged: []; openManager: [id: n
 const detail = ref<ParcelDetail | null>(null);
 const loadError = ref("");
 const editingManager = ref(false);
+// house: the whole building, no unit name. room: one bedroom with a shared bath, so no size.
+const kind = ref<"house" | "unit" | "room">("unit");
 const unitName = ref("");
+const roomName = ref("");
 const bedrooms = ref<number | "">("");
 const bathrooms = ref<number | "">("");
 const unitError = ref("");
@@ -26,10 +29,22 @@ const where = computed(() => ({
 }));
 // Assessor unit numbers nobody has added yet, offered as one-click suggestions.
 const suggested = computed(() =>
-  (props.place.units ?? []).filter((u) => !detail.value?.units.some((d) => d.name === u)),
+  (props.place.units ?? []).filter(
+    (u) => !detail.value?.units.some((d) => d.name === u && d.kind === "unit"),
+  ),
 );
-// Latest rent split per bedroom, studio = 1 person; same rule as GET /api/parcels.
-const perPerson = (u: Unit) => Math.round(u.rents.at(-1)!.amount / Math.max(u.bedrooms!, 1));
+// Latest rent split per bedroom, studio = 1 person, rooms as-is; same rule as GET /api/parcels.
+const perPerson = (u: Unit) => {
+  const amount = u.rents.at(-1)!.amount;
+  return u.kind === "room" ? amount : Math.round(amount / Math.max(u.bedrooms!, 1));
+};
+const unitTitle = (u: Unit) => {
+  if (u.kind === "house") return "Whole house";
+  if (u.kind === "unit") return `Unit ${u.name}`;
+  return [u.room ? `Room ${u.room}` : "Room", u.name && `unit ${u.name}`]
+    .filter(Boolean)
+    .join(", ");
+};
 
 watch(
   () => props.place.id,
@@ -58,12 +73,15 @@ async function addUnit() {
     update(
       await api<ParcelDetail>(`parcels/${props.place.id}/units`, "POST", {
         ...where.value,
+        kind: kind.value,
         name: unitName.value,
+        room: roomName.value,
         bedrooms: bedrooms.value,
-        bathrooms: bathrooms.value,
+        bathrooms: bathrooms.value === "" ? null : bathrooms.value,
       }),
     );
     unitName.value = "";
+    roomName.value = "";
     bedrooms.value = "";
     bathrooms.value = "";
   } catch (e) {
@@ -73,8 +91,8 @@ async function addUnit() {
   }
 }
 
-async function removeUnit(id: number, name: string) {
-  if (!confirm(`Remove unit ${name}?`)) return;
+async function removeUnit(id: number, title: string) {
+  if (!confirm(`Remove ${title}?`)) return;
   try {
     update(await api<ParcelDetail>(`units/${id}`, "DELETE"));
   } catch (e) {
@@ -84,8 +102,8 @@ async function removeUnit(id: number, name: string) {
 
 // Units flagged from this page, so their button can say so.
 const flagged = ref(new Set<number>());
-async function flagUnit(id: number, name: string) {
-  if (!confirm(`Flag unit ${name} as wrong? It's hidden once a few people flag it.`)) return;
+async function flagUnit(id: number, title: string) {
+  if (!confirm(`Flag ${title} as wrong? It's hidden once a few people flag it.`)) return;
   try {
     update(await api<ParcelDetail>(`units/${id}/flag`, "POST"));
     flagged.value.add(id);
@@ -161,11 +179,18 @@ async function flagUnit(id: number, name: string) {
         >
           <div class="mb-2 flex items-center justify-between">
             <h4 class="font-semibold text-stone-900">
-              Unit {{ unit.name }}
-              <span v-if="unit.bedrooms !== null" class="ml-1 text-sm font-normal text-stone-500">
-                {{ unit.bedrooms ? `${unit.bedrooms} bed` : "Studio" }} · {{ unit.bathrooms }} bath
+              {{ unitTitle(unit) }}
+              <span
+                v-if="unit.kind === 'room' || unit.bedrooms !== null"
+                class="ml-1 text-sm font-normal text-stone-500"
+              >
+                <template v-if="unit.kind !== 'room'">
+                  {{ unit.bedrooms ? `${unit.bedrooms} bed` : "Studio" }}
+                  <template v-if="unit.bathrooms !== null">· {{ unit.bathrooms }} bath</template>
+                </template>
                 <template v-if="unit.rents.length">
-                  · ${{ perPerson(unit).toLocaleString("en-US") }}/person
+                  {{ unit.kind === "room" ? "" : "·" }}
+                  ${{ perPerson(unit).toLocaleString("en-US") }}/person
                 </template>
               </span>
             </h4>
@@ -173,9 +198,9 @@ async function flagUnit(id: number, name: string) {
               v-if="unit.mine && !unit.rents.length"
               type="button"
               class="rounded-full p-1 text-stone-400 hover:bg-stone-100 hover:text-red-700"
-              :aria-label="`Remove unit ${unit.name}`"
+              :aria-label="`Remove ${unitTitle(unit)}`"
               title="Remove unit"
-              @click="removeUnit(unit.id, unit.name)"
+              @click="removeUnit(unit.id, unitTitle(unit))"
             >
               <Trash2 class="size-4" />
             </button>
@@ -184,9 +209,9 @@ async function flagUnit(id: number, name: string) {
               v-else-if="!unit.mine"
               type="button"
               class="rounded-full p-1 text-stone-300 hover:bg-stone-100 hover:text-amber-700"
-              :aria-label="`Flag unit ${unit.name} as wrong`"
+              :aria-label="`Flag ${unitTitle(unit)} as wrong`"
               title="Flag as wrong"
-              @click="flagUnit(unit.id, unit.name)"
+              @click="flagUnit(unit.id, unitTitle(unit))"
             >
               <Flag class="size-4" />
             </button>
@@ -198,46 +223,82 @@ async function flagUnit(id: number, name: string) {
           class="flex flex-col gap-2 rounded-2xl border-2 border-dashed border-stone-200 p-3"
           @submit.prevent="addUnit()"
         >
-          <span class="label">Add a unit</span>
-          <div class="flex gap-2">
-            <label class="label grow">
+          <span class="label">Add rent for...</span>
+          <div class="flex gap-4 text-sm text-stone-700" role="radiogroup" aria-label="Renting">
+            <label class="flex items-center gap-1.5">
+              <input v-model="kind" type="radio" name="kind" value="house" />
+              House
+            </label>
+            <label class="flex items-center gap-1.5">
+              <input v-model="kind" type="radio" name="kind" value="unit" />
               Unit
+            </label>
+            <label class="flex items-center gap-1.5">
+              <input v-model="kind" type="radio" name="kind" value="room" />
+              Room
+            </label>
+          </div>
+          <div class="flex items-end gap-2">
+            <label v-if="kind !== 'house'" class="label grow">
+              <span>
+                Unit
+                <span v-if="kind === 'unit'" class="text-red-700" aria-hidden="true">*</span>
+                <span v-else class="font-normal text-stone-400">(optional)</span>
+              </span>
               <input
                 v-model="unitName"
                 class="field"
-                required
+                :required="kind === 'unit'"
                 maxlength="30"
                 placeholder="2, 3R, Basement…"
               />
             </label>
-            <label class="label w-20">
-              Beds
-              <input
-                v-model="bedrooms"
-                class="field"
-                type="number"
-                required
-                min="0"
-                max="20"
-                step="1"
-                title="0 for a studio"
-              />
+            <label v-if="kind === 'room'" class="label w-36">
+              <span class="whitespace-nowrap">
+                Room <span class="font-normal text-stone-400">(optional)</span>
+              </span>
+              <input v-model="roomName" class="field" maxlength="30" placeholder="A, Front…" />
             </label>
-            <label class="label w-20">
-              Baths
-              <input
-                v-model="bathrooms"
-                class="field"
-                type="number"
-                required
-                min="0"
-                max="20"
-                step="0.5"
-              />
-            </label>
+            <template v-else>
+              <label class="label w-20">
+                <span>Beds <span class="text-red-700" aria-hidden="true">*</span></span>
+                <input
+                  v-model="bedrooms"
+                  class="field"
+                  type="number"
+                  required
+                  min="0"
+                  max="20"
+                  step="1"
+                  title="0 for a studio"
+                />
+              </label>
+              <label class="label w-36">
+                <span class="whitespace-nowrap">
+                  Baths <span class="font-normal text-stone-400">(optional)</span>
+                </span>
+                <input
+                  v-model="bathrooms"
+                  class="field"
+                  type="number"
+                  min="0"
+                  max="20"
+                  step="0.5"
+                />
+              </label>
+            </template>
           </div>
-          <button type="submit" class="btn self-start" :disabled="busy">Add unit</button>
-          <div v-if="suggested.length" class="flex flex-wrap items-center gap-1.5 text-xs">
+          <p v-if="kind !== 'room'" class="text-xs text-stone-500">
+            <span class="text-red-700">*</span> required
+          </p>
+          <p v-else class="text-xs text-stone-500">
+            A single bedroom with a shared bath. Leave the unit blank if it's in a house.
+          </p>
+          <button type="submit" class="btn self-start" :disabled="busy">Add {{ kind }}</button>
+          <div
+            v-if="suggested.length && kind !== 'house'"
+            class="flex flex-wrap items-center gap-1.5 text-xs"
+          >
             <span class="text-stone-500">Assessor's units:</span>
             <button
               v-for="u in suggested.slice(0, 30)"
