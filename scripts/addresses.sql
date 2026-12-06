@@ -8,7 +8,7 @@ CREATE TEMP MACRO title(s) AS list_aggregate(
   'string_agg', ' ');
 
 -- `place` ends each label. Use the town name: the CITY column is full of typos.
--- Boston (data/L3_SHP_M035_BOSTON.zip) is left out for now. Its CITY column is the neighborhood,
+-- Boston (L3_SHP_M035_BOSTON.zip) is left out for now. Its CITY column is the neighborhood,
 -- which is worth keeping in its labels since street names repeat across neighborhoods.
 CREATE TEMP TABLE raw AS
 SELECT LOC_ID, ADDR_NUM, FULL_STR, STYLE, LOCATION, UNITS, 'cambridge' AS town, 'Cambridge' AS place
@@ -34,27 +34,57 @@ SELECT
 FROM raw
 GROUP BY LOC_ID;
 
+-- MassGIS Master Address Data points, which carry the LOC_ID of the parcel they sit in. They add
+-- the door numbers the assessor leaves out: it lists the 74-76 Dane St two-family only as 74.
+CREATE TEMP TABLE points AS
+SELECT * EXCLUDE (TOWN), 'cambridge' AS town, 'Cambridge' AS place
+FROM st_read('/vsizip/data/AddressPts_M049.zip/AddressPts_M049.shp')
+UNION ALL BY NAME
+SELECT * EXCLUDE (TOWN), 'medford' AS town, 'Medford' AS place
+FROM st_read('/vsizip/data/AddressPts_M176.zip/AddressPts_M176.shp')
+UNION ALL BY NAME
+SELECT * EXCLUDE (TOWN), 'somerville' AS town, 'Somerville' AS place
+FROM st_read('/vsizip/data/AddressPts_M274.zip/AddressPts_M274.shp');
+
+CREATE TEMP TABLE labels AS
+-- Some towns (Boston) write ranges as "210 216"; the app expects "210-216".
+SELECT town, place, LOC_ID, false AS alias, regexp_replace(trim(ADDR_NUM), '\s+', '-', 'g') AS num,
+  FULL_STR AS street
+FROM raw
+WHERE regexp_matches(trim(ADDR_NUM), '^[1-9]') AND trim(FULL_STR) <> ''
+UNION ALL
+SELECT town, place, LOC_ID, true, trim(ADDR_NUM),
+  concat_ws(' ', PRE_MOD, PRE_DIR, PRE_TYPE, BASE, USPS_TYPE, POST_DIR, POST_MOD)
+FROM points p
+WHERE regexp_matches(trim(ADDR_NUM), '^[1-9]') AND BASE IS NOT NULL
+  AND LOC_ID IN (SELECT LOC_ID FROM parcels)
+  -- Skip addresses the assessor already has, spelled differently ("78 Alexander Av").
+  AND NOT EXISTS (SELECT 1 FROM raw r WHERE r.LOC_ID = p.LOC_ID
+    AND regexp_replace(trim(r.ADDR_NUM), '\s+', '-', 'g') = trim(p.ADDR_NUM)
+    AND contains(upper(r.FULL_STR), upper(p.BASE)));
+
 CREATE TEMP TABLE addresses AS
 SELECT
   town,
-  -- Some towns (Boston) write ranges as "210 216"; the app expects "210-216".
-  regexp_replace(trim(ADDR_NUM), '\s+', '-', 'g') || ' ' || title(FULL_STR) || ', ' || place AS label,
+  num || ' ' || title(street) || ', ' || place AS label,
   LOC_ID,
+  bool_and(alias) AS alias,
   round(ST_Y(any_value(pt)), 5) AS lat,
   round(ST_X(any_value(pt)), 5) AS lng
 FROM (
   SELECT *, ST_Transform(
     ST_Point(split_part(LOC_ID, '_', 2)::DOUBLE, split_part(LOC_ID, '_', 3)::DOUBLE),
     'EPSG:2249', 'EPSG:4326', always_xy := true) AS pt
-  FROM raw
-  WHERE LOC_ID LIKE 'F\_%' ESCAPE '\' AND regexp_matches(trim(ADDR_NUM), '^[1-9]') AND trim(FULL_STR) <> ''
+  FROM labels
+  WHERE LOC_ID LIKE 'F\_%' ESCAPE '\'
 )
 GROUP BY town, label, LOC_ID;
 
+-- Assessor addresses first: the app labels a parcel with its first address.
 CREATE TEMP VIEW out AS
 SELECT a.town, a.label, a.LOC_ID AS id, a.lat, a.lng, p.style, p.units, p.count
 FROM addresses a JOIN parcels p USING (LOC_ID)
-ORDER BY a.label;
+ORDER BY a.alias, a.label;
 
 -- The app reads index.json to know which files exist and which place names select each one.
 COPY (SELECT town, list(DISTINCT place ORDER BY place) AS places FROM raw GROUP BY town ORDER BY town)

@@ -88,11 +88,17 @@ It is built from MassGIS data, which is not committed (`data/` is gitignored):
   (<https://www.mass.gov/info-details/massgis-data-2020-us-census>), downloaded as
   [`CENSUS2020_BLK_BG_TRCT.zip`](https://s3.us-east-1.amazonaws.com/download.massgis.digital.mass.gov/shapefiles/census2020/CENSUS2020_BLK_BG_TRCT.zip).
   The blocks' `TOWN` column picks the tracts and block groups in the three towns.
+- Master Address Data (MAD) Basic Address Points, one zip per town (e.g. `AddressPts_M274.zip`):
+  about <https://www.mass.gov/info-details/massgis-data-master-address-data-basic-address-points>,
+  download by town <https://massgis.maps.arcgis.com/apps/instant/basic/index.html?appid=02345b786d8645bd8273033eefc78ac8>
+  (direct links: `https://s3.us-east-1.amazonaws.com/download.massgis.digital.mass.gov/shapefiles/mad/town_exports/addr_pts/AddressPts_M<town id>.zip`).
+  Each point carries the `LOC_ID` of its parcel. They add the door numbers the assessor omits
+  (it lists the 74-76 Dane St two-family only as 74), as extra addresses for the same parcel.
 
-To rebuild, download each town's **shapefile** zip (e.g. `L3_SHP_M274_SOMERVILLE.zip`) and the
-census zip into `data/`, then run `bun run addresses` (needs `duckdb` on your PATH). Only the
-`…Assess_….dbf` table and the `…TaxPar_….shp` outlines inside each town zip are used. After
-downloading a newer year (the file names contain it, e.g. `CY25_FY25`), update its `st_read` paths
+To rebuild, run `bun run data` to download every input into a fresh `data/` (needs `curl`), then
+`bun run addresses` (needs `duckdb`: `mise install` sets up the pinned version). Only the `…Assess_….dbf` table and the
+`…TaxPar_….shp` outlines inside each town's parcel zip are used. If a newer parcel year comes down
+(the file names contain it, e.g. `CY25_FY25`), update its `st_read` paths
 in `scripts/addresses.sql`. To add a town, add `st_read` blocks and `COPY` lines for its files
 there, add it to the census `TOWN IN (…)` list, and widen `inArea` in `worker/index.ts` if it lies
 outside the current box.

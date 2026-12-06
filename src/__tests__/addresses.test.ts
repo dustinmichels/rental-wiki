@@ -33,6 +33,12 @@ test("a number inside a range matches the building", async () => {
   expect(await labels("5 gray st, cambridge")).toContain("1-11 Gray St, Cambridge");
 });
 
+test("finds a door number the assessor leaves out, on its building's parcel", async () => {
+  let found: Place[] = [];
+  await searchAddresses("76 dane st, somerville", 1, (places) => (found = places));
+  expect(found[0]).toMatchObject({ label: "76 Dane St, Somerville", id: "F_763185_2963479" });
+});
+
 test("exact numbers rank before ranges", async () => {
   // "25-27 Gray St" sorts first alphabetically.
   expect(await labels("26 gray st, cambridge")).toEqual([

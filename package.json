@@ -13,6 +13,7 @@
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "db:pull": "sh scripts/db-pull.sh",
     "fmt": "oxfmt",
+    "data": "sh scripts/download-data.sh",
     "addresses": "duckdb < scripts/addresses.sql",
     "test": "bun test"
   },
