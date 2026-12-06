@@ -135,8 +135,8 @@ onMounted(() => {
       </h1>
       <p class="hidden text-center text-sm leading-tight text-balance md:block">
         <span class="text-stone-500">
-          Open database of rent hikes, to build transparency and tenant power. Currently limited to
-          Somerville, Cambridge, and Medford, MA.
+          Open database of rent over time, to build transparency and tenant power. Currently limited
+          to Somerville, Cambridge, and Medford, MA.
         </span>
       </p>
       <div class="ml-auto flex items-center justify-self-end">
