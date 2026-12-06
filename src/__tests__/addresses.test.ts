@@ -24,6 +24,13 @@ test("a town after the comma limits the search to that town", async () => {
   expect(requested.filter((f) => f !== "index.json")).toEqual(["medford.json"]);
 });
 
+test("a Boston neighborhood after the comma searches only Boston", async () => {
+  expect((await labels("1000 centre st, jamaica"))[0]).toBe(
+    "1000 Centre St, Jamaica Plain, Boston",
+  );
+  expect(requested.filter((f) => f !== "index.json")).toEqual(["boston.json"]);
+});
+
 test("finds a house number OSM lacks, however the street is spelled", async () => {
   for (const q of ["8 willow ave, somerville", "8 Willow Avenue", "8 willow av"])
     expect(await labels(q)).toContain("8 Willow Ave, Somerville");

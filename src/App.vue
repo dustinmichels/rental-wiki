@@ -57,7 +57,7 @@ const cities = computed(() => {
     const rents = rows.filter((p) => p.label.endsWith(`, ${city}`)).flatMap((p) => p.perPerson);
     return { count: rents.length, median: rents.length ? median(rents) : 0 };
   };
-  const rows = ["Somerville", "Cambridge", "Medford"].map((city) => ({
+  const rows = ["Somerville", "Cambridge", "Medford", "Boston"].map((city) => ({
     city,
     years: [
       { year: year.value, ...stats(parcels.value, city) },
@@ -212,7 +212,7 @@ onMounted(() => {
       <p class="hidden text-center text-sm leading-tight text-balance md:block">
         <span class="text-stone-500">
           Anonymously share what you pay in rent, to build transparency and tenant power.
-          <em>Currently serving Somerville, Cambridge, and Medford, MA.</em>
+          <em>Currently serving Somerville, Cambridge, Medford, and Boston, MA.</em>
         </span>
       </p>
       <div class="ml-auto flex items-center justify-self-end">
@@ -326,8 +326,8 @@ onMounted(() => {
               </p>
               <ul class="list-disc pl-5">
                 <li>
-                  What you enter: units, rents, bedrooms, bathrooms, management companies, and
-                  edit notes. All of it is public.
+                  What you enter: units, rents, bedrooms, bathrooms, management companies, and edit
+                  notes. All of it is public.
                 </li>
                 <li>
                   A random ID kept in your browser, stored on the server only as a hash, so you can

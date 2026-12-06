@@ -10,6 +10,7 @@ rm -rf data
 mkdir data
 cd data
 for f in \
+  l3parcels/L3_SHP_M035_BOSTON.zip \
   l3parcels/L3_SHP_M049_CAMBRIDGE.zip \
   l3parcels/L3_SHP_M176_MEDFORD.zip \
   l3parcels/L3_SHP_M274_SOMERVILLE.zip \

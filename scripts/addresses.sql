@@ -1,15 +1,16 @@
 -- Builds public/addresses/<town>.json and public/addresses/index.json from MassGIS Level 3
--- assessor tables in data/ (see README): one row per address, with its parcel. Run from the
--- repo root: bun run addresses
+-- assessor tables in data/ (see README): one row per address, with its parcel. Also writes
+-- data/parcels.geojson, which `bun run addresses` then cuts into map tiles. Run from the repo
+-- root: bun run addresses
 LOAD spatial;
 
 CREATE TEMP MACRO title(s) AS list_aggregate(
   list_transform(regexp_split_to_array(lower(trim(s)), '\s+'), lambda w: upper(w[1]) || w[2:]),
   'string_agg', ' ');
 
--- `place` ends each label. Use the town name: the CITY column is full of typos.
--- Boston (L3_SHP_M035_BOSTON.zip) is left out for now. Its CITY column is the neighborhood,
--- which is worth keeping in its labels since street names repeat across neighborhoods.
+-- `place` ends each label. Use the town name: the CITY column is full of typos. Except in Boston,
+-- where CITY is the neighborhood, worth keeping since street names repeat across neighborhoods:
+-- "1 Main St, Charlestown, Boston". A few Boston rows name a neighboring town; they get "Boston".
 CREATE TEMP TABLE raw AS
 SELECT LOC_ID, ADDR_NUM, FULL_STR, STYLE, LOCATION, UNITS, 'cambridge' AS town, 'Cambridge' AS place
 FROM st_read('/vsizip/data/L3_SHP_M049_CAMBRIDGE.zip/L3_SHP_M049_Cambridge/M049Assess_CY26_FY27.dbf')
@@ -18,7 +19,12 @@ SELECT LOC_ID, ADDR_NUM, FULL_STR, STYLE, LOCATION, UNITS, 'medford', 'Medford'
 FROM st_read('/vsizip/data/L3_SHP_M176_MEDFORD.zip/L3_SHP_M176_Medford/M176Assess_CY26_FY26.dbf')
 UNION ALL
 SELECT LOC_ID, ADDR_NUM, FULL_STR, STYLE, LOCATION, UNITS, 'somerville', 'Somerville'
-FROM st_read('/vsizip/data/L3_SHP_M274_SOMERVILLE.zip/L3_SHP_M274_Somerville/M274Assess_CY25_FY25.dbf');
+FROM st_read('/vsizip/data/L3_SHP_M274_SOMERVILLE.zip/L3_SHP_M274_Somerville/M274Assess_CY25_FY25.dbf')
+UNION ALL
+SELECT LOC_ID, ADDR_NUM, FULL_STR, STYLE, LOCATION, UNITS, 'boston',
+  CASE WHEN CITY IN ('BOSTON', 'BROOKLINE', 'DEDHAM', 'NEWTON') THEN 'Boston'
+    ELSE title(CITY) || ', Boston' END
+FROM st_read('/vsizip/data/L3_SHP_M035_BOSTON.zip/L3_SHP_M035_Boston/M035Assess_CY22_FY23.dbf');
 
 -- LOC_ID is "F_<x>_<y>": a point inside the parcel in Mass. State Plane feet (EPSG:2249). It is the
 -- parcel id the app stores rents under. A parcel has one assessor row, or one per condo unit (plus
@@ -36,6 +42,7 @@ GROUP BY LOC_ID;
 
 -- MassGIS Master Address Data points, which carry the LOC_ID of the parcel they sit in. They add
 -- the door numbers the assessor leaves out: it lists the 74-76 Dane St two-family only as 74.
+-- MassGIS has no address points for Boston, which keeps its own.
 CREATE TEMP TABLE points AS
 SELECT * EXCLUDE (TOWN), 'cambridge' AS town, 'Cambridge' AS place
 FROM st_read('/vsizip/data/AddressPts_M049.zip/AddressPts_M049.shp')
@@ -95,36 +102,36 @@ COPY (SELECT * EXCLUDE town FROM out WHERE town = 'medford')
 TO 'public/addresses/medford.json' (FORMAT json, ARRAY true);
 COPY (SELECT * EXCLUDE town FROM out WHERE town = 'somerville')
 TO 'public/addresses/somerville.json' (FORMAT json, ARRAY true);
+COPY (SELECT * EXCLUDE town FROM out WHERE town = 'boston')
+TO 'public/addresses/boston.json' (FORMAT json, ARRAY true);
 
--- Parcel outlines for the map, one file per town (<town>-parcels.json): a JSON array of GeoJSON
--- features with only an `id` (LOC_ID). Only parcels with an address, so every outline opens a
--- building. Simplified to 0.3 m and rounded to ~0.1 m: about 500 KB gzipped per town.
+-- Parcel outlines for the map, all towns in one newline-delimited GeoJSON file that tippecanoe
+-- cuts into public/addresses/parcels/ (see package.json). Each feature has the `id` (LOC_ID) and
+-- the `label` (its first address) shown on hover. Only parcels with an address, so every outline
+-- opens a building. Simplified to 0.3 m and rounded to ~0.1 m.
 CREATE TEMP TABLE shapes AS
-SELECT 'cambridge' AS town, LOC_ID, geom
+SELECT LOC_ID, geom
 FROM st_read('/vsizip/data/L3_SHP_M049_CAMBRIDGE.zip/L3_SHP_M049_Cambridge/M049TaxPar_CY26_FY27.shp')
 UNION ALL
-SELECT 'medford', LOC_ID, geom
+SELECT LOC_ID, geom
 FROM st_read('/vsizip/data/L3_SHP_M176_MEDFORD.zip/L3_SHP_M176_Medford/M176TaxPar_CY26_FY26.shp')
 UNION ALL
-SELECT 'somerville', LOC_ID, geom
-FROM st_read('/vsizip/data/L3_SHP_M274_SOMERVILLE.zip/L3_SHP_M274_Somerville/M274TaxPar_CY25_FY25.shp');
+SELECT LOC_ID, geom
+FROM st_read('/vsizip/data/L3_SHP_M274_SOMERVILLE.zip/L3_SHP_M274_Somerville/M274TaxPar_CY25_FY25.shp')
+UNION ALL
+SELECT LOC_ID, geom
+FROM st_read('/vsizip/data/L3_SHP_M035_BOSTON.zip/L3_SHP_M035_Boston/M035TaxPar_CY22_FY23.shp');
 
-CREATE TEMP VIEW outlines AS
-SELECT town, 'Feature' AS type, {id: LOC_ID} AS properties,
+COPY (
+SELECT 'Feature' AS type, {id: LOC_ID, label: l.label} AS properties,
   ST_AsGeoJSON(ST_ReducePrecision(ST_Transform(ST_SimplifyPreserveTopology(geom, 0.3),
     'EPSG:26986', 'EPSG:4326', always_xy := true), 0.000001))::JSON AS geometry
 FROM shapes
-WHERE LOC_ID IN (SELECT LOC_ID FROM addresses)
-ORDER BY LOC_ID;
+JOIN (SELECT LOC_ID, arg_min(label, (alias, label)) AS label FROM addresses GROUP BY LOC_ID) l
+  USING (LOC_ID)
+) TO 'data/parcels.geojson' (FORMAT json);
 
-COPY (SELECT * EXCLUDE town FROM outlines WHERE town = 'cambridge')
-TO 'public/addresses/cambridge-parcels.json' (FORMAT json, ARRAY true);
-COPY (SELECT * EXCLUDE town FROM outlines WHERE town = 'medford')
-TO 'public/addresses/medford-parcels.json' (FORMAT json, ARRAY true);
-COPY (SELECT * EXCLUDE town FROM outlines WHERE town = 'somerville')
-TO 'public/addresses/somerville-parcels.json' (FORMAT json, ARRAY true);
-
--- Census 2020 tracts and block groups touching the three towns, for the zoomed-out map, where
+-- Census 2020 tracts and block groups touching the towns, for the zoomed-out map, where
 -- they show the median rent of the buildings inside them (computed in the browser, src/areas.ts).
 -- From MassGIS (data/CENSUS2020_BLK_BG_TRCT.zip, see README). Block groups and tracts have no town
 -- column, so pick the ones holding a block in one of the towns. A block group's id starts with its
@@ -133,7 +140,7 @@ TO 'public/addresses/somerville-parcels.json' (FORMAT json, ARRAY true);
 CREATE TEMP TABLE census_blocks AS
 SELECT DISTINCT BLKGRP20, TRACT20
 FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020BLOCKS_POLY.dbf')
-WHERE TOWN IN ('CAMBRIDGE', 'MEDFORD', 'SOMERVILLE');
+WHERE TOWN IN ('BOSTON', 'CAMBRIDGE', 'MEDFORD', 'SOMERVILLE');
 
 CREATE TEMP TABLE tracts AS
 SELECT GEOID20 AS id, 'Tract ' || NAME20 AS name, geom
@@ -163,12 +170,12 @@ COPY (FROM area_features('tracts')) TO 'public/addresses/tracts.json' (FORMAT js
 COPY (FROM area_features('blockgroups'))
 TO 'public/addresses/blockgroups.json' (FORMAT json, ARRAY true);
 
--- Outline of the three towns together (area.json, one GeoJSON Feature), drawn as a border
+-- Outline of the towns together (area.json, one GeoJSON Feature), drawn as a border
 -- around the working area. The union of their census blocks, simplified to 5 m.
 COPY (
 SELECT 'Feature' AS type, {name: 'area'} AS properties,
   ST_AsGeoJSON(ST_ReducePrecision(ST_Transform(ST_SimplifyPreserveTopology(ST_Union_Agg(geom), 5),
     'EPSG:26986', 'EPSG:4326', always_xy := true), 0.00001))::JSON AS geometry
 FROM st_read('/vsizip/data/CENSUS2020_BLK_BG_TRCT.zip/CENSUS2020BLOCKS_POLY.shp')
-WHERE TOWN IN ('CAMBRIDGE', 'MEDFORD', 'SOMERVILLE')
+WHERE TOWN IN ('BOSTON', 'CAMBRIDGE', 'MEDFORD', 'SOMERVILLE')
 ) TO 'public/addresses/area.json' (FORMAT json);

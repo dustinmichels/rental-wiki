@@ -1,6 +1,6 @@
 # rental-wiki
 
-A wiki for rents. Find your building on the map (Somerville, Cambridge, Medford), add your unit,
+A wiki for rents. Find your building on the map (Somerville, Cambridge, Medford, Boston), add your unit,
 and log what you pay month by month in a small spreadsheet. There are no accounts. Anyone can add
 data; whoever added a unit or rent can change or delete it from the same browser for 24 hours.
 Anyone else (or anyone after that) can edit it with the pencil button, but must leave a note saying
@@ -79,13 +79,16 @@ After editing `wrangler.jsonc`, run `bun run types` to regenerate `worker-config
 
 ## Address data
 
-`public/addresses/` (committed) lists every assessed address in Cambridge, Medford and Somerville:
-its label, parcel id (`LOC_ID`, also the building's id in the database), a point inside the parcel,
-the building style, and the assessor's unit count and unit numbers when known. One JSON file per
-town, a `<town>-parcels.json` of parcel outlines (GeoJSON features), and `index.json`. Search
-loads a town's address file on first use; zooming the map to 15 loads all of them.
-`tracts.json` and `blockgroups.json` hold the 2020 Census tracts and block groups that touch the
-three towns (GeoJSON features with `id` = `GEOID20`, `name`, and a bounding box).
+`public/addresses/` (committed) lists every assessed address in Boston, Cambridge, Medford and
+Somerville: its label, parcel id (`LOC_ID`, also the building's id in the database), a point inside
+the parcel, the building style, and the assessor's unit count and unit numbers when known. One JSON
+file per town and `index.json`; search loads a town's address file on first use. Boston labels end
+with the neighborhood ("…, Dorchester, Boston"). `parcels/{z}/{x}/{y}.pbf` holds the parcel
+outlines as uncompressed vector tiles at zoom 15 only (layer `parcels`, properties `id` and
+`label`); the map fetches just the tiles in view. Plain tile files rather than one PMTiles file:
+Workers static assets ignore HTTP `Range` requests. `tracts.json` and `blockgroups.json` hold the
+2020 Census tracts and block groups that touch the towns (GeoJSON features with `id` = `GEOID20`,
+`name`, and a bounding box).
 
 It is built from MassGIS data, which is not committed (`data/` is gitignored):
 
@@ -94,18 +97,20 @@ It is built from MassGIS data, which is not committed (`data/` is gitignored):
 - Census tracts and block groups: MassGIS's statewide 2020 Census boundaries
   (<https://www.mass.gov/info-details/massgis-data-2020-us-census>), downloaded as
   [`CENSUS2020_BLK_BG_TRCT.zip`](https://s3.us-east-1.amazonaws.com/download.massgis.digital.mass.gov/shapefiles/census2020/CENSUS2020_BLK_BG_TRCT.zip).
-  The blocks' `TOWN` column picks the tracts and block groups in the three towns.
+  The blocks' `TOWN` column picks the tracts and block groups in the towns.
 - Master Address Data (MAD) Basic Address Points, one zip per town (e.g. `AddressPts_M274.zip`):
   about <https://www.mass.gov/info-details/massgis-data-master-address-data-basic-address-points>,
   download by town <https://massgis.maps.arcgis.com/apps/instant/basic/index.html?appid=02345b786d8645bd8273033eefc78ac8>
   (direct links: `https://s3.us-east-1.amazonaws.com/download.massgis.digital.mass.gov/shapefiles/mad/town_exports/addr_pts/AddressPts_M<town id>.zip`).
   Each point carries the `LOC_ID` of its parcel. They add the door numbers the assessor omits
   (it lists the 74-76 Dane St two-family only as 74), as extra addresses for the same parcel.
+  MassGIS has no address points for Boston.
 
 To rebuild, run `bun run data` to download every input into a fresh `data/` (needs `curl`), then
-`bun run addresses` (needs `duckdb`: `mise install` sets up the pinned version). Only the `…Assess_….dbf` table and the
+`bun run addresses` (needs `duckdb`: `mise install` sets up the pinned version; and `tippecanoe`:
+`brew install tippecanoe`). Only the `…Assess_….dbf` table and the
 `…TaxPar_….shp` outlines inside each town's parcel zip are used. If a newer parcel year comes down
 (the file names contain it, e.g. `CY25_FY25`), update its `st_read` paths
-in `scripts/addresses.sql`. To add a town, add `st_read` blocks and `COPY` lines for its files
-there, add it to the census `TOWN IN (…)` list, and widen `inArea` in `worker/index.ts` if it lies
-outside the current box.
+in `scripts/addresses.sql`. To add a town, add `st_read` blocks and a `COPY` line for its files
+there, add it to the census `TOWN IN (…)` list, widen `inArea` in `worker/index.ts` if it lies
+outside the current box, and widen the parcel source's `bounds` in `src/components/MapView.vue`.

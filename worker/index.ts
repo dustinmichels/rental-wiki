@@ -17,9 +17,9 @@ const isDate = (d: string) =>
   /^(19|20)\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d) &&
   new Date(d).toISOString().slice(0, 10) === d;
 const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
-// Around Cambridge, Medford and Somerville (the towns in public/addresses/).
+// Around Boston, Cambridge, Medford and Somerville (the towns in public/addresses/).
 const inArea = (lat: number, lng: number) =>
-  lat > 42.3 && lat < 42.5 && lng > -71.25 && lng < -70.95;
+  lat > 42.2 && lat < 42.5 && lng > -71.25 && lng < -70.95;
 
 const str = (v: unknown, max: number) =>
   typeof v === "string" && v.trim().length <= max ? v.trim() : null;

@@ -14,7 +14,7 @@
     "db:pull": "sh scripts/db-pull.sh",
     "fmt": "oxfmt",
     "data": "sh scripts/download-data.sh",
-    "addresses": "duckdb < scripts/addresses.sql",
+    "addresses": "duckdb < scripts/addresses.sql && rm -rf public/addresses/parcels && tippecanoe -q -e public/addresses/parcels -l parcels -Z15 -z15 --no-tile-compression --no-feature-limit --no-tile-size-limit --no-tiny-polygon-reduction data/parcels.geojson",
     "test": "bun test"
   },
   "dependencies": {
@@ -28,6 +28,7 @@
     "@cloudflare/vite-plugin": "^1.72.1",
     "@tailwindcss/vite": "^4.3.5",
     "@tsconfig/node24": "^24.0.5",
+    "@types/bun": "^1.4.5",
     "@types/geojson": "^7946.0.16",
     "@types/node": "^24.13.4",
     "@vitejs/plugin-vue": "^6.0.8",

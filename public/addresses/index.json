@@ -1,4 +1,5 @@
 [
+	{"town":"boston","places":["Allston, Boston","Boston","Brighton, Boston","Charlestown, Boston","Chestnut Hill, Boston","Dorchester, Boston","East Boston, Boston","Hyde Park, Boston","Jamaica Plain, Boston","Mattapan, Boston","Readville, Boston","Roslindale, Boston","Roxbury Crossing, Boston","Roxbury, Boston","South Boston, Boston","West Roxbury, Boston"]},
 	{"town":"cambridge","places":["Cambridge"]},
 	{"town":"medford","places":["Medford"]},
 	{"town":"somerville","places":["Somerville"]}

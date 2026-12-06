@@ -10,15 +10,15 @@ import {
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Layers, LoaderCircle } from "@lucide/vue";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { FeatureCollection } from "geojson";
-import { allOutlines, allPlaces, censusAreas } from "../addresses";
+import { censusAreas } from "../addresses";
 import { medians } from "../areas";
 import type { LatLng, ParcelSummary } from "../types";
 
 // The worker is loaded relative to the library file by default, which breaks once Vite bundles it.
 setWorkerUrl(new URL(workerUrl, location.href).href);
 
-// Every parcel outline is drawn from this zoom on (all towns load then, ~2.5 MB gzipped).
+// Parcel outlines are drawn from this zoom on, from vector tiles in public/addresses/parcels/
+// (built by `bun run addresses` at this zoom only; deeper zooms scale them up).
 const PARCEL_ZOOM = 15;
 const MIN_ZOOM = 10;
 // Zoomed out, census areas show the median of their units' latest rents: tracts, then block
@@ -39,8 +39,6 @@ const emit = defineEmits<{ select: [id: string] }>();
 const el = ref<HTMLElement>();
 let map: MapLibre;
 let ready = false;
-let allLoaded = false;
-let outlines: FeatureCollection = { type: "FeatureCollection", features: [] };
 const loading = ref(true);
 const basemap = ref(BASEMAPS[0]!);
 const pinMarker = new Marker({ color: "#134e4a" });
@@ -81,33 +79,29 @@ async function drawAreas() {
   );
 }
 
-async function loadAllParcels() {
-  if (!ready || allLoaded || map.getZoom() < PARCEL_ZOOM) return;
-  allLoaded = true;
-  const loaded = await Promise.all([allPlaces(), allOutlines()]).catch(() => null);
-  if (!loaded) return void (allLoaded = false); // retry on the next zoom
-  const [places, features] = loaded;
-  const labels = new Map<string, string>(); // a parcel with several addresses shows the first
-  for (const p of places) if (!labels.has(p.id)) labels.set(p.id, p.label);
-  for (const f of features) f.properties!.label = labels.get(f.properties!.id);
-  outlines = { type: "FeatureCollection", features };
-  // Mid basemap switch the source is gone; addOverlay picks `outlines` up when it re-adds it.
-  if (ready) (map.getSource("all-parcels") as GeoJSONSource).setData(outlines);
-}
-
 // Our sources and layers; a new basemap style drops them, so this runs on every style load.
+// Sources fetch in MapLibre's worker, where a relative URL would not resolve: make them absolute.
+const assets = `${location.origin}${import.meta.env.BASE_URL}addresses/`;
 function addOverlay() {
-  map.addSource("all-parcels", { type: "geojson", data: outlines });
+  map.addSource("all-parcels", {
+    type: "vector",
+    tiles: [`${assets}parcels/{z}/{x}/{y}.pbf`],
+    minzoom: PARCEL_ZOOM,
+    maxzoom: PARCEL_ZOOM,
+    bounds: [-71.19, 42.22, -70.98, 42.45], // no tile requests outside the towns
+  });
   map.addLayer({
     id: "all-parcels",
     type: "fill",
     source: "all-parcels",
+    "source-layer": "parcels",
     minzoom: PARCEL_ZOOM,
   });
   map.addLayer({
     id: "parcel-outlines",
     type: "line",
     source: "all-parcels",
+    "source-layer": "parcels",
     minzoom: PARCEL_ZOOM,
     paint: {
       "line-color": "#78716c",
@@ -170,10 +164,8 @@ function addOverlay() {
       paint: { "text-color": "#1c1917", "text-halo-color": "#fff", "text-halo-width": 1.5 },
     });
   }
-  // Border around Cambridge, Somerville and Medford: a soft halo under a dashed line.
-  // Absolute: MapLibre fetches GeoJSON in its worker, where a relative URL would not resolve.
-  const areaUrl = new URL(`${import.meta.env.BASE_URL}addresses/area.json`, location.href).href;
-  map.addSource("area", { type: "geojson", data: areaUrl });
+  // Border around the towns: a soft halo under a dashed line.
+  map.addSource("area", { type: "geojson", data: `${assets}area.json` });
   map.addLayer({
     id: "area-halo",
     type: "line",
@@ -189,7 +181,6 @@ function addOverlay() {
   ready = true;
   loading.value = false;
   drawParcels();
-  loadAllParcels();
 }
 
 function drawPin() {
@@ -197,8 +188,8 @@ function drawPin() {
   else pinMarker.remove();
 }
 
-// Initial view: Cambridge, Somerville and Medford, MA; the header logo flies back here.
-const HOME = { center: [-71.105, 42.395] as [number, number], zoom: 12.5 };
+// Initial view: Cambridge, Somerville, Medford and Boston, MA; the header logo flies back here.
+const HOME = { center: [-71.08, 42.34] as [number, number], zoom: 11.5 };
 
 onMounted(() => {
   map = new MapLibre({
@@ -218,7 +209,6 @@ onMounted(() => {
     // MapLibre opens the compact attribution on first render; start it collapsed.
     el.value!.querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show");
   });
-  map.on("zoomend", loadAllParcels);
 
   map.on("mousemove", (e) => {
     const [hit] = ready ? map.queryRenderedFeatures(e.point, { layers: LAYERS }) : [];
