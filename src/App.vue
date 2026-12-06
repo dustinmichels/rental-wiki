@@ -141,8 +141,8 @@ onMounted(() => {
       </h1>
       <p class="hidden text-center text-sm leading-tight text-balance md:block">
         <span class="text-stone-500">
-          Open database of rent over time, to build transparency and tenant power. Currently limited
-          to Somerville, Cambridge, and Medford, MA.
+          Anonymously share what you pay in rent, to build transparency and tenant power. Currently
+          limited to Somerville, Cambridge, and Medford, MA.
         </span>
       </p>
       <div class="ml-auto flex items-center justify-self-end">
@@ -202,9 +202,7 @@ onMounted(() => {
         />
         <ManagerPanel v-else-if="managerId" :id="managerId" @open-parcel="openParcel" />
         <section v-else-if="about" class="flex flex-col gap-3">
-          <h2 class="text-2xl font-bold tracking-tight text-stone-900">
-            About Camberville Rental Wiki
-          </h2>
+          <h2 class="text-2xl font-bold tracking-tight text-stone-900">About Rent Wiki</h2>
           <p class="text-stone-600">
             Landlords are free to hike rents as they please, especially when new tenants move in who
             don't know what the previous renters paid.
