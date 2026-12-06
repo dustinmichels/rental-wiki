@@ -309,7 +309,7 @@ defineExpose({
       </select>
     </div>
     <div
-      class="absolute top-2.5 right-12 flex w-56 flex-col rounded-md border border-stone-300 bg-white px-3 py-1 shadow-sm"
+      class="absolute top-2.5 right-12 hidden w-56 flex-col rounded-md border border-stone-300 bg-white px-3 py-1 shadow-sm md:flex"
     >
       <input
         type="range"

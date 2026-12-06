@@ -294,7 +294,7 @@ onMounted(() => {
               <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
             </select>
           </div>
-          <button type="button" class="btn shrink-0" @click="addData">
+          <button type="button" class="btn hidden shrink-0 md:inline-flex" @click="addData">
             <Plus class="size-4" aria-hidden="true" />
             Add data
           </button>
